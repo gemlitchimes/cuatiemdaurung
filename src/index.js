@@ -60,7 +60,7 @@ const client = new Client({
     // Giới hạn cache để tiết kiệm RAM trên Render
     makeCache: Options.cacheWithLimits({
         ...Options.DefaultMakeCacheSettings,
-        MessageManager: 10,       // Chỉ nhớ tối đa 10 tin nhắn
+        MessageManager: 300,       // Chỉ nhớ tối đa 300 tin nhắn
         PresenceManager: 0,       // Không lưu trạng thái online
         ThreadManager: 0,         // Không lưu cache của luồng
         GuildMemberManager: 3000, // Giới hạn tối đa 3000 member trong cache

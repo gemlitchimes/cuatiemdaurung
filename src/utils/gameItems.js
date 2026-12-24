@@ -1,4 +1,4 @@
-const BUCKET_URL = 'https://dyjbvogunecihaatlttp.supabase.co/storage/v1/object/public/game-assets';
+const BUCKET_URL = 'https://assests-4lf.pages.dev/gameAssests'; // hoặc thêm '/ten-thu-muc' nếu có
 
 const GARDEN_IMAGES = {
     empty: `${BUCKET_URL}/vuon_stage0_seed.png`,
