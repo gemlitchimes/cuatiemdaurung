@@ -9,7 +9,7 @@ const { createCanvas, loadImage } = require('@napi-rs/canvas');
 
 const CANVAS_W = 702;
 const CANVAS_H = 768;
-const ASSETS_BASE = 'https://assests-4lf.pages.dev/assets';
+const ASSETS_BASE = 'https://assests-4lf.pages.dev/careAssets';
 const MANIFEST_URL = `${ASSETS_BASE}/manifest.json`;
 
 const SLOTS = [
