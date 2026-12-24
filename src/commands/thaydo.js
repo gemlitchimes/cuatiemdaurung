@@ -5,200 +5,59 @@ const {
   ButtonStyle,
   StringSelectMenuBuilder,
 } = require('discord.js');
-const { createCanvas, loadImage } = require('@napi-rs/canvas');
+const {
+  SLOTS,
+  getItemPrice,
+  resolveBodyKey,
+  getRemoteManifest,
+  listSlotItems,
+  normalizeLayers,
+  hasEquippedOutfit,
+  renderEquippedBuffer,
+} = require('../utils/petRenderer');
 
-const CANVAS_W = 702;
-const CANVAS_H = 768;
-const ASSETS_BASE = 'https://assests-4lf.pages.dev/careAssets';
-const MANIFEST_URL = `${ASSETS_BASE}/manifest.json`;
-
-const SLOTS = [
-  { key: 'body', label: 'Nhân vật (body)', defaultPrice: 0 },
-  { key: 'outfit', label: 'Cả bộ (outfit)', defaultPrice: 1000000 },
-  { key: 'top', label: 'Áo', defaultPrice: 300000 },
-  { key: 'bottom', label: 'Quần', defaultPrice: 300000 },
-  { key: 'shoes', label: 'Giày / Dép', defaultPrice: 200000 },
-  { key: 'body_acc', label: 'Phụ kiện thân', defaultPrice: 100000 },
-  { key: 'face_acc', label: 'Phụ kiện mặt', defaultPrice: 120000 },
-  { key: 'head_acc', label: 'Phụ kiện đầu', defaultPrice: 150000 },
-  { key: 'bg', label: 'Nền', defaultPrice: 50000 },
-];
-
-const ITEM_PRICES = {
-  // 'outfit/Hầu gái': 30000,
-};
-
-const SHOES_OVER_BOTTOM = new Set(['Giày bốt', 'Giày loafers', 'boots_combat_black', 'slippers_plush']);
-
-const ramCache = new Map();
-const sessions = new Map();
-let manifestCache = { data: null, expiresAt: 0 };
-
-function foldText(str) {
-  return String(str || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/Đ/g, 'd')
-    .toLowerCase()
-    .trim();
-}
-
-function resolveBodyKey(petName, manifestBodies = []) {
-  const target = foldText(petName);
-  const exact = manifestBodies.find((n) => String(n).trim() === String(petName).trim());
-  if (exact) return exact;
-
-  const folded = manifestBodies.find((n) => foldText(n) === target);
-  if (folded) return folded;
-
-  return String(petName || '').trim();
-}
-
-function getItemPrice(slot, name) {
-  if (slot === 'body') return 0;
-  const key = `${slot}/${name}`;
-  if (Object.prototype.hasOwnProperty.call(ITEM_PRICES, key)) {
-    return ITEM_PRICES[key];
-  }
-  const meta = SLOTS.find((s) => s.key === slot);
-  return meta ? meta.defaultPrice : 10000;
-}
-
-async function getRemoteManifest(force = false) {
-  const now = Date.now();
-  if (!force && manifestCache.data && now < manifestCache.expiresAt) {
-    return manifestCache.data;
-  }
-
-  try {
-    const res = await fetch(`${MANIFEST_URL}?t=${Math.floor(now / 60000)}`);
-    if (!res.ok) {
-      console.warn(`[thaydo] manifest fetch ${res.status}: ${MANIFEST_URL}`);
-      return manifestCache.data || {};
-    }
-    const data = await res.json();
-    if (data && typeof data === 'object') {
-      manifestCache = { data, expiresAt: now + 5 * 60 * 1000 };
-      return data;
-    }
-  } catch (err) {
-    console.warn('[thaydo] manifest fetch error:', err?.message || err);
-  }
-
-  return manifestCache.data || {};
-}
-
-async function listSlotItems(slot, pet, manifest) {
-  const data = manifest || (await getRemoteManifest());
-  if (slot === 'body') {
-    const bodies = Array.isArray(data?.body) ? data.body : [];
-    const matched = resolveBodyKey(pet?.name, bodies);
-    if (matched && (!bodies.length || bodies.includes(matched))) {
-      return [matched];
-    }
-    return matched ? [matched] : bodies;
-  }
-
-  const list = Array.isArray(data?.[slot]) ? data[slot] : [];
-  return list
-    .map((name) => String(name).replace(/\.png$/i, '').trim())
-    .filter(Boolean);
-}
-
-function normalizeLayers(raw, bodyKey, manifest) {
-  const bgs = Array.isArray(manifest?.bg) ? manifest.bg : [];
-  const defaultBg = bgs.includes('default') ? 'default' : (bgs[0] || null);
-
-  const base = {
-    bg: defaultBg,
-    body: bodyKey,
-    outfit: null,
-    top: null,
-    bottom: null,
-    shoes: null,
-    body_acc: null,
-    face_acc: null,
-    head_acc: null,
-  };
-
-  if (!raw || typeof raw !== 'object') return base;
-  return {
-    ...base,
-    ...raw,
-    body: bodyKey,
-  };
-}
-
-async function getCachedImage(slot, name) {
-  if (!name || name === 'none') return null;
-  const cleanName = String(name).replace(/\.png$/i, '').trim();
-  if (!cleanName || cleanName.includes('/') || cleanName.includes('\\')) return null;
-
-  const key = `${slot}/${cleanName}`;
-  if (ramCache.has(key)) return ramCache.get(key);
-
-  const url = `${ASSETS_BASE}/${slot}/${encodeURIComponent(`${cleanName}.png`)}`;
-  try {
-    const res = await fetch(url);
-    if (!res.ok) {
-      console.warn(`[thaydo] image ${res.status}: ${url}`);
-      return null;
-    }
-
-    const arrayBuffer = await res.arrayBuffer();
-    const img = await loadImage(Buffer.from(arrayBuffer));
-    ramCache.set(key, img);
-    return img;
-  } catch (err) {
-    console.warn(`[thaydo] image load error (${url}):`, err?.message || err);
-    return null;
-  }
-}
-
-async function drawLayer(ctx, slot, name) {
-  const img = await getCachedImage(slot, name);
-  if (img) ctx.drawImage(img, 0, 0, CANVAS_W, CANVAS_H);
-}
-
-async function renderBuffer(layers) {
-  const canvas = createCanvas(CANVAS_W, CANVAS_H);
-  const ctx = canvas.getContext('2d');
-  ctx.imageSmoothingEnabled = false;
-
-  const shoeOverBottom = layers.shoes && SHOES_OVER_BOTTOM.has(layers.shoes);
-
-  await drawLayer(ctx, 'bg', layers.bg);
-  await drawLayer(ctx, 'body', layers.body);
-
-  if (!shoeOverBottom) await drawLayer(ctx, 'shoes', layers.shoes);
-
-  if (layers.outfit) {
-    await drawLayer(ctx, 'outfit', layers.outfit);
-  } else {
-    await drawLayer(ctx, 'bottom', layers.bottom);
-    await drawLayer(ctx, 'top', layers.top);
-  }
-
-  if (shoeOverBottom) await drawLayer(ctx, 'shoes', layers.shoes);
-
-  await drawLayer(ctx, 'body_acc', layers.body_acc);
-  await drawLayer(ctx, 'face_acc', layers.face_acc);
-  await drawLayer(ctx, 'head_acc', layers.head_acc);
-
-  return canvas.toBuffer('image/png');
-}
+const PAGE_SIZE = 25;
+const activeCollectors = new Map();
 
 async function loadPetWardrobe(supabase, userPetId) {
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from('user_pet_wardrobes')
     .select('slot, item_id')
     .eq('user_pet_id', userPetId);
+
+  if (error) {
+    console.error('[thaydo] loadPetWardrobe error:', error);
+    return new Set();
+  }
   return new Set((data || []).map((r) => `${r.slot}:${r.item_id}`));
 }
 
+function getPendingPurchases(layers, ownedSet) {
+  const items = [];
+  let totalCost = 0;
+
+  for (const slotMeta of SLOTS) {
+    const slot = slotMeta.key;
+    if (slot === 'body') continue;
+    const itemName = layers[slot];
+    if (!itemName || itemName === 'none') continue;
+    if (slot === 'bg' && itemName === 'default') continue;
+
+    // Nếu đang mặc outfit thì không tính tiền top/bottom
+    if (layers.outfit && (slot === 'top' || slot === 'bottom')) continue;
+
+    if (!ownedSet.has(`${slot}:${itemName}`)) {
+      const price = getItemPrice(slot, itemName);
+      items.push({ slot, item: itemName, price });
+      totalCost += price;
+    }
+  }
+
+  return { items, totalCost };
+}
+
 async function buildPayload(userId, session, locked = false) {
-  const { pets, activePetId, layers, ownedSet, activeSlot, buffer, manifest } = session;
+  const { pets, activePetId, layers, ownedSet, activeSlot, page, buffer, manifest } = session;
   const activePet = pets.find((p) => String(p.id) === String(activePetId)) || pets[0];
   const file = new AttachmentBuilder(buffer, { name: 'thu_do.png' });
 
@@ -206,12 +65,19 @@ async function buildPayload(userId, session, locked = false) {
     return {
       content: `✅ Đã cập nhật đồ cho **${activePet.name}**.`,
       files: [file],
+      attachments: [],
       components: [],
     };
   }
 
   const activeMeta = SLOTS.find((s) => s.key === activeSlot) || SLOTS[0];
-  const items = (await listSlotItems(activeSlot, activePet, manifest)).slice(0, 25);
+  const allItems = await listSlotItems(activeSlot, activePet, manifest);
+  const totalPages = Math.max(1, Math.ceil(allItems.length / PAGE_SIZE));
+  const safePage = Math.min(Math.max(0, page), totalPages - 1);
+  session.page = safePage;
+
+  const pageItems = allItems.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
+  const { totalCost } = getPendingPurchases(layers, ownedSet);
 
   const petSelect = new StringSelectMenuBuilder()
     .setCustomId(`thaydo_pet_${userId}`)
@@ -235,24 +101,35 @@ async function buildPayload(userId, session, locked = false) {
       }))
     );
 
+  const itemPlaceholder = pageItems.length
+    ? totalPages > 1
+      ? `2. Chọn ${activeMeta.label} (Trang ${safePage + 1}/${totalPages})`
+      : `2. Chọn ${activeMeta.label}`
+    : `Chưa có món cho ${activeMeta.label}`;
+
   const itemSelect = new StringSelectMenuBuilder()
     .setCustomId(`thaydo_item_${userId}`)
-    .setPlaceholder(items.length ? `2. Chọn ${activeMeta.label}` : `Chưa có món cho ${activeMeta.label}`)
-    .setDisabled(items.length === 0)
+    .setPlaceholder(itemPlaceholder)
+    .setDisabled(pageItems.length === 0)
     .addOptions(
-      items.length
-        ? items.map((name) => {
+      pageItems.length
+        ? pageItems.map((name) => {
             const owned = activeSlot === 'body' || ownedSet.has(`${activeSlot}:${name}`);
             const price = getItemPrice(activeSlot, name);
             return {
               label: name.slice(0, 100),
               value: name.slice(0, 100),
-              description: owned ? 'Đã sở hữu' : `${price.toLocaleString('en-US')} Dâu`,
+              description: owned ? 'Đã sở hữu' : `${price.toLocaleString('en-US')} Dâu (Thử miễn phí)`,
               default: layers[activeSlot] === name,
             };
           })
         : [{ label: 'Trống', value: 'none' }]
     );
+
+  const doneLabel =
+    totalCost > 0
+      ? `Mua & Mặc (${totalCost.toLocaleString('en-US')} Dâu)`
+      : 'Lưu & Xong';
 
   const buttons = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
@@ -271,40 +148,74 @@ async function buildPayload(userId, session, locked = false) {
       .setStyle(ButtonStyle.Danger),
     new ButtonBuilder()
       .setCustomId(`thaydo_done_${userId}`)
-      .setLabel('Xong')
+      .setLabel(doneLabel.slice(0, 80))
       .setStyle(ButtonStyle.Success)
   );
+
+  const components = [
+    new ActionRowBuilder().addComponents(petSelect),
+    new ActionRowBuilder().addComponents(slotSelect),
+    new ActionRowBuilder().addComponents(itemSelect),
+    buttons,
+  ];
+
+  if (totalPages > 1) {
+    components.push(
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`thaydo_prev_${userId}`)
+          .setLabel('◀ Trang trước')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(safePage === 0),
+        new ButtonBuilder()
+          .setCustomId(`thaydo_pageinfo_${userId}`)
+          .setLabel(`Trang ${safePage + 1}/${totalPages}`)
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(true),
+        new ButtonBuilder()
+          .setCustomId(`thaydo_next_${userId}`)
+          .setLabel('Trang sau ▶')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(safePage >= totalPages - 1)
+      )
+    );
+  }
 
   return {
     content: `**${activePet.name}** — ${activeMeta.label}`,
     files: [file],
-    components: [
-      new ActionRowBuilder().addComponents(petSelect),
-      new ActionRowBuilder().addComponents(slotSelect),
-      new ActionRowBuilder().addComponents(itemSelect),
-      buttons,
-    ],
+    attachments: [],
+    components,
   };
 }
 
 module.exports = {
   name: 'thaydo',
-  description: 'Thay đồ riêng cho từng chồng đã sở hữu',
+  description: 'Thử và thay đồ riêng cho từng chồng đã sở hữu',
   async execute(message, args, db, userData, supabase) {
     const userId = message.author.id;
-    const manifest = await getRemoteManifest(true);
-    const manifestBodies = Array.isArray(manifest?.body) ? manifest.body : [];
 
-    const { data: rows, error } = await supabase
-      .from('user_pets')
-      .select('id, pet_id, custom_avatar_url, equipped_layers, pets(name, image_url)')
-      .eq('user_id', userId)
-      .order('id', { ascending: true });
+    // Đóng phiên thay đồ cũ nếu user mở lệnh lần nữa
+    const prevCollector = activeCollectors.get(userId);
+    if (prevCollector) {
+      prevCollector.stop('replaced');
+    }
 
+    const [manifest, petsRes] = await Promise.all([
+      getRemoteManifest(true),
+      supabase
+        .from('user_pets')
+        .select('id, pet_id, custom_avatar_url, equipped_layers, pets(name, image_url)')
+        .eq('user_id', userId)
+        .order('id', { ascending: true }),
+    ]);
+
+    const { data: rows, error } = petsRes;
     if (error || !rows || rows.length === 0) {
       return message.reply('Bạn chưa sở hữu chồng nào để thay đồ.');
     }
 
+    const manifestBodies = Array.isArray(manifest?.body) ? manifest.body : [];
     const pets = rows.map((r) => {
       const petName = r.pets?.name || `pet_${r.pet_id}`;
       return {
@@ -319,127 +230,211 @@ module.exports = {
     });
 
     const firstPet = pets[0];
-    const layers = normalizeLayers(firstPet.equipped_layers, firstPet.bodyKey, manifest);
-    const ownedSet = await loadPetWardrobe(supabase, firstPet.id);
-    const buffer = await renderBuffer(layers);
+    const layers = normalizeLayers(firstPet.equipped_layers, firstPet.bodyKey);
+    const [ownedSet, buffer] = await Promise.all([
+      loadPetWardrobe(supabase, firstPet.id),
+      renderEquippedBuffer(layers),
+    ]);
 
     const session = {
       manifest,
       pets,
       activePetId: firstPet.id,
-      activeSlot: 'body',
+      activeSlot: 'outfit',
+      page: 0,
       layers,
       ownedSet,
       buffer,
+      isProcessing: false,
     };
-    sessions.set(userId, session);
 
     const msg = await message.reply(await buildPayload(userId, session, false));
 
     const collector = msg.createMessageComponentCollector({
       time: 10 * 60 * 1000,
-      filter: (i) => i.user.id === userId,
     });
+    activeCollectors.set(userId, collector);
 
     collector.on('collect', async (interaction) => {
-      const current = sessions.get(userId);
-      if (!current) {
-        return interaction.reply({ content: 'Phiên đã hết, gõ lại `thaydo`.', ephemeral: true });
+      if (interaction.user.id !== userId) {
+        return interaction.reply({
+          content: 'Bạn không thể thao tác trên tủ đồ của người khác.',
+          ephemeral: true,
+        });
       }
 
-      const activePet =
-        current.pets.find((p) => String(p.id) === String(current.activePetId)) || current.pets[0];
+      if (session.isProcessing) {
+        return interaction.reply({
+          content: 'Đang xử lý thao tác trước đó, đợi một chút nhé.',
+          ephemeral: true,
+        });
+      }
 
-      if (interaction.isStringSelectMenu()) {
-        if (interaction.customId === `thaydo_pet_${userId}`) {
-          const picked = current.pets.find((p) => String(p.id) === interaction.values[0]);
-          if (!picked) return;
-          current.activePetId = picked.id;
-          current.layers = normalizeLayers(picked.equipped_layers, picked.bodyKey, current.manifest);
-          current.ownedSet = await loadPetWardrobe(supabase, picked.id);
-          current.buffer = await renderBuffer(current.layers);
-          await interaction.update(await buildPayload(userId, current, false));
-          return;
-        }
+      session.isProcessing = true;
+      try {
+        await interaction.deferUpdate();
 
-        if (interaction.customId === `thaydo_slot_${userId}`) {
-          current.activeSlot = interaction.values[0];
-          await interaction.update(await buildPayload(userId, current, false));
-          return;
-        }
+        const activePet =
+          session.pets.find((p) => String(p.id) === String(session.activePetId)) || session.pets[0];
 
-        if (interaction.customId === `thaydo_item_${userId}`) {
-          const slot = current.activeSlot;
-          const itemName = interaction.values[0];
-          if (!itemName || itemName === 'none') return;
-
-          if (slot === 'body') {
-            current.layers.body = activePet.bodyKey;
-          } else {
-            const owned = current.ownedSet.has(`${slot}:${itemName}`);
-            if (!owned) {
-              const price = getItemPrice(slot, itemName);
-              const { data: paid, error: rpcErr } = await supabase.rpc('try_spend_dau', {
-                p_user_id: userId,
-                p_cost: price,
-              });
-              if (rpcErr || !paid) {
-                return interaction.reply({
-                  content: `Không đủ ${price.toLocaleString('en-US')} Dâu để mua món này cho ${activePet.name}.`,
-                  ephemeral: true,
-                });
-              }
-
-              await supabase.from('user_pet_wardrobes').upsert({
-                user_pet_id: activePet.id,
-                user_id: userId,
-                slot,
-                item_id: itemName,
-              });
-              current.ownedSet.add(`${slot}:${itemName}`);
+        if (interaction.isStringSelectMenu()) {
+          if (interaction.customId === `thaydo_pet_${userId}`) {
+            const picked = session.pets.find((p) => String(p.id) === interaction.values[0]);
+            if (picked) {
+              session.activePetId = picked.id;
+              session.page = 0;
+              session.layers = normalizeLayers(picked.equipped_layers, picked.bodyKey);
+              const [nextOwned, nextBuf] = await Promise.all([
+                loadPetWardrobe(supabase, picked.id),
+                renderEquippedBuffer(session.layers),
+              ]);
+              session.ownedSet = nextOwned;
+              session.buffer = nextBuf;
             }
-            current.layers[slot] = itemName;
+            await interaction.editReply(await buildPayload(userId, session, false));
+            return;
           }
 
-          current.buffer = await renderBuffer(current.layers);
-          await interaction.update(await buildPayload(userId, current, false));
-          return;
+          if (interaction.customId === `thaydo_slot_${userId}`) {
+            session.activeSlot = interaction.values[0];
+            session.page = 0;
+            await interaction.editReply(await buildPayload(userId, session, false));
+            return;
+          }
+
+          if (interaction.customId === `thaydo_item_${userId}`) {
+            const slot = session.activeSlot;
+            const itemName = interaction.values[0];
+            if (!itemName || itemName === 'none') return;
+
+            if (slot === 'body') {
+              session.layers.body = activePet.bodyKey;
+            } else {
+              session.layers[slot] = itemName;
+              // Tự tháo xung đột outfit <-> top/bottom
+              if (slot === 'outfit') {
+                session.layers.top = null;
+                session.layers.bottom = null;
+              } else if (slot === 'top' || slot === 'bottom') {
+                session.layers.outfit = null;
+              }
+            }
+
+            session.buffer = await renderEquippedBuffer(session.layers);
+            await interaction.editReply(await buildPayload(userId, session, false));
+            return;
+          }
         }
-      }
 
-      if (interaction.isButton()) {
-        if (interaction.customId === `thaydo_clear_${userId}`) {
-          if (current.activeSlot !== 'body') current.layers[current.activeSlot] = null;
-        } else if (interaction.customId === `thaydo_drop_outfit_${userId}`) {
-          current.layers.outfit = null;
-        } else if (interaction.customId === `thaydo_reset_${userId}`) {
-          current.layers = normalizeLayers({}, activePet.bodyKey, current.manifest);
-        } else if (interaction.customId === `thaydo_done_${userId}`) {
-          await interaction.deferUpdate();
-          const finalBuf = await renderBuffer(current.layers);
+        if (interaction.isButton()) {
+          if (interaction.customId === `thaydo_prev_${userId}`) {
+            session.page = Math.max(0, session.page - 1);
+            await interaction.editReply(await buildPayload(userId, session, false));
+            return;
+          }
 
-          await supabase
-            .from('user_pets')
-            .update({ equipped_layers: current.layers })
-            .eq('id', activePet.id)
-            .eq('user_id', userId);
+          if (interaction.customId === `thaydo_next_${userId}`) {
+            session.page += 1;
+            await interaction.editReply(await buildPayload(userId, session, false));
+            return;
+          }
 
-          activePet.equipped_layers = { ...current.layers };
-          current.buffer = finalBuf;
-          await msg.edit(await buildPayload(userId, current, true));
-          sessions.delete(userId);
-          collector.stop('done');
-          return;
+          if (interaction.customId === `thaydo_clear_${userId}`) {
+            if (session.activeSlot !== 'body') session.layers[session.activeSlot] = null;
+          } else if (interaction.customId === `thaydo_drop_outfit_${userId}`) {
+            session.layers.outfit = null;
+          } else if (interaction.customId === `thaydo_reset_${userId}`) {
+            session.layers = normalizeLayers({}, activePet.bodyKey);
+          } else if (interaction.customId === `thaydo_done_${userId}`) {
+            // Đọc lại tủ đồ mới nhất từ DB trước khi tính tiền
+            session.ownedSet = await loadPetWardrobe(supabase, activePet.id);
+            const { items: toBuy, totalCost } = getPendingPurchases(session.layers, session.ownedSet);
+
+            if (totalCost > 0) {
+              const { data: paid, error: rpcErr } = await supabase.rpc('try_spend_dau', {
+                p_user_id: userId,
+                p_cost: totalCost,
+              });
+
+              if (rpcErr || !paid) {
+                await interaction.followUp({
+                  content: `Không đủ **${totalCost.toLocaleString('en-US')} Dâu** để mua ${toBuy.length} món mới cho **${activePet.name}**.`,
+                  ephemeral: true,
+                });
+                return;
+              }
+
+              const wardrobeRows = toBuy.map((x) => ({
+                user_pet_id: activePet.id,
+                user_id: userId,
+                slot: x.slot,
+                item_id: x.item,
+              }));
+
+              const { error: wardrobeErr } = await supabase
+                .from('user_pet_wardrobes')
+                .upsert(wardrobeRows, { onConflict: 'user_pet_id,slot,item_id' });
+
+              if (wardrobeErr) {
+                console.error('[thaydo] upsert wardrobe failed, refunding:', wardrobeErr);
+                await supabase.rpc('update_dau', { p_user_id: userId, p_amount: totalCost });
+                await interaction.followUp({
+                  content: 'Có lỗi khi lưu tủ đồ, Dâu đã được hoàn lại. Bạn thử bấm lại nhé.',
+                  ephemeral: true,
+                });
+                return;
+              }
+
+              for (const x of toBuy) {
+                session.ownedSet.add(`${x.slot}:${x.item}`);
+              }
+            }
+
+            // Nếu đã về mặc định (không mặc món nào) thì lưu {} để care.js hiển thị ảnh mặc định
+            const layersToSave = hasEquippedOutfit(session.layers) ? session.layers : {};
+            const { error: updateErr } = await supabase
+              .from('user_pets')
+              .update({
+                equipped_layers: layersToSave,
+                custom_avatar_url: null,
+              })
+              .eq('id', activePet.id)
+              .eq('user_id', userId);
+
+            if (updateErr) {
+              console.error('[thaydo] update user_pets error:', updateErr);
+              await interaction.followUp({
+                content: 'Đã mở khóa đồ nhưng lưu trạng thái mặc thất bại, bạn bấm lại nút lưu nhé.',
+                ephemeral: true,
+              });
+              return;
+            }
+
+            activePet.equipped_layers = { ...layersToSave };
+            session.buffer = await renderEquippedBuffer(session.layers);
+            await interaction.editReply(await buildPayload(userId, session, true));
+            collector.stop('done');
+            return;
+          }
+
+          session.buffer = await renderEquippedBuffer(session.layers);
+          await interaction.editReply(await buildPayload(userId, session, false));
         }
-
-        current.buffer = await renderBuffer(current.layers);
-        await interaction.update(await buildPayload(userId, current, false));
+      } catch (err) {
+        console.error('[thaydo] interaction error:', err);
+        await interaction
+          .followUp({ content: 'Có lỗi xảy ra khi cập nhật tủ đồ, bạn thử lại nhé.', ephemeral: true })
+          .catch(() => {});
+      } finally {
+        session.isProcessing = false;
       }
     });
 
     collector.on('end', async (_, reason) => {
+      if (activeCollectors.get(userId) === collector) {
+        activeCollectors.delete(userId);
+      }
       if (reason !== 'done') {
-        sessions.delete(userId);
         await msg.edit({ components: [] }).catch(() => {});
       }
     });
