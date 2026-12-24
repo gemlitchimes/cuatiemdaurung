@@ -14,14 +14,14 @@ const MANIFEST_URL = `${ASSETS_BASE}/manifest.json`;
 
 const SLOTS = [
   { key: 'body', label: 'Nhân vật (body)', defaultPrice: 0 },
-  { key: 'outfit', label: 'Cả bộ (outfit)', defaultPrice: 25000 },
-  { key: 'top', label: 'Áo', defaultPrice: 12000 },
-  { key: 'bottom', label: 'Quần', defaultPrice: 10000 },
-  { key: 'shoes', label: 'Giày / Dép', defaultPrice: 8000 },
-  { key: 'body_acc', label: 'Phụ kiện thân', defaultPrice: 7000 },
-  { key: 'face_acc', label: 'Phụ kiện mặt', defaultPrice: 6000 },
-  { key: 'head_acc', label: 'Phụ kiện đầu', defaultPrice: 7000 },
-  { key: 'bg', label: 'Nền', defaultPrice: 5000 },
+  { key: 'outfit', label: 'Cả bộ (outfit)', defaultPrice: 1000000 },
+  { key: 'top', label: 'Áo', defaultPrice: 300000 },
+  { key: 'bottom', label: 'Quần', defaultPrice: 300000 },
+  { key: 'shoes', label: 'Giày / Dép', defaultPrice: 200000 },
+  { key: 'body_acc', label: 'Phụ kiện thân', defaultPrice: 100000 },
+  { key: 'face_acc', label: 'Phụ kiện mặt', defaultPrice: 120000 },
+  { key: 'head_acc', label: 'Phụ kiện đầu', defaultPrice: 150000 },
+  { key: 'bg', label: 'Nền', defaultPrice: 50000 },
 ];
 
 const ITEM_PRICES = {
