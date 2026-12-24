@@ -14,36 +14,45 @@ const MANIFEST_URL = `${ASSETS_BASE}/manifest.json`;
 
 const SLOTS = [
   { key: 'body', label: 'Nhân vật (body)', defaultPrice: 0 },
-  { key: 'outfit', label: 'Cả bộ (outfit)', defaultPrice: 1000000 },
-  { key: 'top', label: 'Áo', defaultPrice: 300000 },
-  { key: 'bottom', label: 'Quần', defaultPrice: 300000 },
-  { key: 'shoes', label: 'Giày / Dép', defaultPrice: 3000000 },
-  { key: 'body_acc', label: 'Phụ kiện thân', defaultPrice: 100000 },
-  { key: 'face_acc', label: 'Phụ kiện mặt', defaultPrice: 120000 },
-  { key: 'head_acc', label: 'Phụ kiện đầu', defaultPrice: 150000 },
-  { key: 'bg', label: 'Nền', defaultPrice: 50000 },
+  { key: 'outfit', label: 'Cả bộ (outfit)', defaultPrice: 25000 },
+  { key: 'top', label: 'Áo', defaultPrice: 12000 },
+  { key: 'bottom', label: 'Quần', defaultPrice: 10000 },
+  { key: 'shoes', label: 'Giày / Dép', defaultPrice: 8000 },
+  { key: 'body_acc', label: 'Phụ kiện thân', defaultPrice: 7000 },
+  { key: 'face_acc', label: 'Phụ kiện mặt', defaultPrice: 6000 },
+  { key: 'head_acc', label: 'Phụ kiện đầu', defaultPrice: 7000 },
+  { key: 'bg', label: 'Nền', defaultPrice: 5000 },
 ];
 
 const ITEM_PRICES = {
-  // 'outfit/maid': 30000,
+  // 'outfit/Hầu gái': 30000,
 };
 
-const SHOES_OVER_BOTTOM = new Set(['boots_combat_black', 'slippers_plush']);
+const SHOES_OVER_BOTTOM = new Set(['Giày bốt', 'Giày loafers', 'boots_combat_black', 'slippers_plush']);
 
 const ramCache = new Map();
 const sessions = new Map();
 let manifestCache = { data: null, expiresAt: 0 };
 
-function slugifyPetName(name) {
-  return String(name || '')
+function foldText(str) {
+  return String(str || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/g, 'd')
     .replace(/Đ/g, 'd')
     .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '');
+    .trim();
+}
+
+function resolveBodyKey(petName, manifestBodies = []) {
+  const target = foldText(petName);
+  const exact = manifestBodies.find((n) => String(n).trim() === String(petName).trim());
+  if (exact) return exact;
+
+  const folded = manifestBodies.find((n) => foldText(n) === target);
+  if (folded) return folded;
+
+  return String(petName || '').trim();
 }
 
 function getItemPrice(slot, name) {
@@ -64,39 +73,45 @@ async function getRemoteManifest(force = false) {
 
   try {
     const res = await fetch(`${MANIFEST_URL}?t=${Math.floor(now / 60000)}`);
-    if (!res.ok) return manifestCache.data || {};
+    if (!res.ok) {
+      console.warn(`[thaydo] manifest fetch ${res.status}: ${MANIFEST_URL}`);
+      return manifestCache.data || {};
+    }
     const data = await res.json();
     if (data && typeof data === 'object') {
       manifestCache = { data, expiresAt: now + 5 * 60 * 1000 };
       return data;
     }
-  } catch (_) {
-    // Giữ cache cũ nếu mạng chập chờn
+  } catch (err) {
+    console.warn('[thaydo] manifest fetch error:', err?.message || err);
   }
 
   return manifestCache.data || {};
 }
 
-async function listSlotItems(slot, pet) {
+async function listSlotItems(slot, pet, manifest) {
+  const data = manifest || (await getRemoteManifest());
   if (slot === 'body') {
-    const manifest = await getRemoteManifest();
-    const bodies = Array.isArray(manifest?.body) ? manifest.body : [];
-    if (pet?.bodyKey && (!bodies.length || bodies.includes(pet.bodyKey))) {
-      return [pet.bodyKey];
+    const bodies = Array.isArray(data?.body) ? data.body : [];
+    const matched = resolveBodyKey(pet?.name, bodies);
+    if (matched && (!bodies.length || bodies.includes(matched))) {
+      return [matched];
     }
-    return pet?.bodyKey ? [pet.bodyKey] : bodies;
+    return matched ? [matched] : bodies;
   }
 
-  const manifest = await getRemoteManifest();
-  const list = Array.isArray(manifest?.[slot]) ? manifest[slot] : [];
+  const list = Array.isArray(data?.[slot]) ? data[slot] : [];
   return list
     .map((name) => String(name).replace(/\.png$/i, '').trim())
     .filter(Boolean);
 }
 
-function normalizeLayers(raw, bodyKey) {
+function normalizeLayers(raw, bodyKey, manifest) {
+  const bgs = Array.isArray(manifest?.bg) ? manifest.bg : [];
+  const defaultBg = bgs.includes('default') ? 'default' : (bgs[0] || null);
+
   const base = {
-    bg: 'default',
+    bg: defaultBg,
     body: bodyKey,
     outfit: null,
     top: null,
@@ -106,6 +121,7 @@ function normalizeLayers(raw, bodyKey) {
     face_acc: null,
     head_acc: null,
   };
+
   if (!raw || typeof raw !== 'object') return base;
   return {
     ...base,
@@ -116,20 +132,28 @@ function normalizeLayers(raw, bodyKey) {
 
 async function getCachedImage(slot, name) {
   if (!name || name === 'none') return null;
-  const safeName = String(name).replace(/[^a-zA-Z0-9_-]/g, '');
-  if (!safeName) return null;
+  const cleanName = String(name).replace(/\.png$/i, '').trim();
+  if (!cleanName || cleanName.includes('/') || cleanName.includes('\\')) return null;
 
-  const key = `${slot}/${safeName}`;
+  const key = `${slot}/${cleanName}`;
   if (ramCache.has(key)) return ramCache.get(key);
 
-  const url = `${ASSETS_BASE}/${slot}/${safeName}.png`;
-  const res = await fetch(url);
-  if (!res.ok) return null;
+  const url = `${ASSETS_BASE}/${slot}/${encodeURIComponent(`${cleanName}.png`)}`;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) {
+      console.warn(`[thaydo] image ${res.status}: ${url}`);
+      return null;
+    }
 
-  const arrayBuffer = await res.arrayBuffer();
-  const img = await loadImage(Buffer.from(arrayBuffer));
-  ramCache.set(key, img);
-  return img;
+    const arrayBuffer = await res.arrayBuffer();
+    const img = await loadImage(Buffer.from(arrayBuffer));
+    ramCache.set(key, img);
+    return img;
+  } catch (err) {
+    console.warn(`[thaydo] image load error (${url}):`, err?.message || err);
+    return null;
+  }
 }
 
 async function drawLayer(ctx, slot, name) {
@@ -174,7 +198,7 @@ async function loadPetWardrobe(supabase, userPetId) {
 }
 
 async function buildPayload(userId, session, locked = false) {
-  const { pets, activePetId, layers, ownedSet, activeSlot, buffer } = session;
+  const { pets, activePetId, layers, ownedSet, activeSlot, buffer, manifest } = session;
   const activePet = pets.find((p) => String(p.id) === String(activePetId)) || pets[0];
   const file = new AttachmentBuilder(buffer, { name: 'thu_do.png' });
 
@@ -187,7 +211,7 @@ async function buildPayload(userId, session, locked = false) {
   }
 
   const activeMeta = SLOTS.find((s) => s.key === activeSlot) || SLOTS[0];
-  const items = (await listSlotItems(activeSlot, activePet)).slice(0, 25);
+  const items = (await listSlotItems(activeSlot, activePet, manifest)).slice(0, 25);
 
   const petSelect = new StringSelectMenuBuilder()
     .setCustomId(`thaydo_pet_${userId}`)
@@ -227,7 +251,7 @@ async function buildPayload(userId, session, locked = false) {
               default: layers[activeSlot] === name,
             };
           })
-        : [{ label: 'empty', value: 'none' }]
+        : [{ label: 'Trống', value: 'none' }]
     );
 
   const buttons = new ActionRowBuilder().addComponents(
@@ -268,9 +292,8 @@ module.exports = {
   description: 'Thay đồ riêng cho từng chồng đã sở hữu',
   async execute(message, args, db, userData, supabase) {
     const userId = message.author.id;
-
-    // Làm mới manifest nhẹ khi mở lệnh nếu đã hết TTL
-    await getRemoteManifest(false);
+    const manifest = await getRemoteManifest(true);
+    const manifestBodies = Array.isArray(manifest?.body) ? manifest.body : [];
 
     const { data: rows, error } = await supabase
       .from('user_pets')
@@ -288,7 +311,7 @@ module.exports = {
         id: r.id,
         pet_id: r.pet_id,
         name: petName,
-        bodyKey: slugifyPetName(petName),
+        bodyKey: resolveBodyKey(petName, manifestBodies),
         default_image: r.pets?.image_url || null,
         custom_avatar_url: r.custom_avatar_url || null,
         equipped_layers: r.equipped_layers || {},
@@ -296,11 +319,12 @@ module.exports = {
     });
 
     const firstPet = pets[0];
-    const layers = normalizeLayers(firstPet.equipped_layers, firstPet.bodyKey);
+    const layers = normalizeLayers(firstPet.equipped_layers, firstPet.bodyKey, manifest);
     const ownedSet = await loadPetWardrobe(supabase, firstPet.id);
     const buffer = await renderBuffer(layers);
 
     const session = {
+      manifest,
       pets,
       activePetId: firstPet.id,
       activeSlot: 'body',
@@ -331,7 +355,7 @@ module.exports = {
           const picked = current.pets.find((p) => String(p.id) === interaction.values[0]);
           if (!picked) return;
           current.activePetId = picked.id;
-          current.layers = normalizeLayers(picked.equipped_layers, picked.bodyKey);
+          current.layers = normalizeLayers(picked.equipped_layers, picked.bodyKey, current.manifest);
           current.ownedSet = await loadPetWardrobe(supabase, picked.id);
           current.buffer = await renderBuffer(current.layers);
           await interaction.update(await buildPayload(userId, current, false));
@@ -347,6 +371,7 @@ module.exports = {
         if (interaction.customId === `thaydo_item_${userId}`) {
           const slot = current.activeSlot;
           const itemName = interaction.values[0];
+          if (!itemName || itemName === 'none') return;
 
           if (slot === 'body') {
             current.layers.body = activePet.bodyKey;
@@ -388,7 +413,7 @@ module.exports = {
         } else if (interaction.customId === `thaydo_drop_outfit_${userId}`) {
           current.layers.outfit = null;
         } else if (interaction.customId === `thaydo_reset_${userId}`) {
-          current.layers = normalizeLayers({}, activePet.bodyKey);
+          current.layers = normalizeLayers({}, activePet.bodyKey, current.manifest);
         } else if (interaction.customId === `thaydo_done_${userId}`) {
           await interaction.deferUpdate();
           const finalBuf = await renderBuffer(current.layers);
