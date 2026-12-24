@@ -1,4 +1,4 @@
-const BUCKET_URL = 'https://assests-4lf.pages.dev/gameAssests'; // hoặc thêm '/ten-thu-muc' nếu có
+const BUCKET_URL = 'https://assests-4lf.pages.dev/gameAssets'; // hoặc thêm '/ten-thu-muc' nếu có
 
 const GARDEN_IMAGES = {
     empty: `${BUCKET_URL}/vuon_stage0_seed.png`,
