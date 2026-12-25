@@ -23,10 +23,7 @@ const ITEM_PRICES = {
 };
 
 const SHOES_OVER_BOTTOM = new Set([
-  'Giày bốt',
-  'Giày loafers',
-  'boots_combat_black',
-  'slippers_plush',
+  'Dép tai gấu',
 ]);
 
 const ramCache = new Map();

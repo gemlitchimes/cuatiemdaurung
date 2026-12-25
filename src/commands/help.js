@@ -35,6 +35,7 @@ module.exports = {
                 {
                     name: '<:che_tac:1582214650253021235> Sổ Tay Chăm Sóc Anh Chồng',
                     value: [
+                        '• `mthaydo`: Thay đổi trang phục cho anh chồng yêu.',
                         '• **Cho Anh Ăn**: Mang món ngon dâng chồng yêu để tăng độ no. Nếu chọn trúng món anh thích, anh yêu sẽ vui vẻ thưởng nóng cho em **5.000** <:strawberry:1577198966016049264>. Ngược lại, nếu chọn nhầm món anh ghét, anh chồng sẽ dỗi và em đành mất **5.000** <:strawberry:1577198966016049264> để dỗ anh. Mỗi ngày em có thể chăm anh tối đa 3 bữa.',
                         '• **Tâm Nguyện**: Xem những mong muốn nhỏ bé của anh yêu mỗi ngày, chiều lòng chồng để nhận phần thưởng bất ngờ.',
                         '• **Nhận Quà**: Mỗi ngày, chồng yêu sẽ chuẩn bị món quà **20.000** <:strawberry:1577198966016049264> dành tặng em. Tuy nhiên, anh cần được ăn no và vui vẻ mới có sức làm việc. Em hãy chăm sóc anh chồng thật chu đáo nha.',
