@@ -7,7 +7,6 @@ const MANIFEST_URL = `${ASSETS_BASE}/manifest.json`;
 const MAX_CACHE_IMAGES = 80;
 
 const SLOTS = [
-  const SLOTS = [
   { key: 'body', label: 'Nhân vật (body)', defaultPrice: 0 },
   { key: 'outfit', label: 'Cả bộ (outfit)', defaultPrice: 25000 },
   { key: 'top', label: 'Áo', defaultPrice: 12000 },
@@ -20,7 +19,8 @@ const SLOTS = [
 ];
 
 const ITEM_PRICES = {
-  // 'outfit/Hầu gái': 30000,
+  'outfit/Hầu gái': 30000,
+  
 };
 
 const SHOES_OVER_BOTTOM = new Set([
