@@ -12,15 +12,12 @@ const SLOTS = [
   { key: 'top', label: 'Áo', defaultPrice: 12000 },
   { key: 'bottom', label: 'Quần', defaultPrice: 10000 },
   { key: 'shoes', label: 'Giày / Dép', defaultPrice: 8000 },
-  { key: 'body_acc', label: 'Phụ kiện thân', defaultPrice: 7000 },
   { key: 'face_acc', label: 'Phụ kiện mặt', defaultPrice: 6000 },
   { key: 'head_acc', label: 'Phụ kiện đầu', defaultPrice: 7000 },
-  { key: 'bg', label: 'Nền', defaultPrice: 5000 },
 ];
 
 const ITEM_PRICES = {
   'outfit/Hầu gái': 30000,
-  
 };
 
 const SHOES_OVER_BOTTOM = new Set([
@@ -102,27 +99,22 @@ async function listSlotItems(slot, pet, manifest) {
 
 function normalizeLayers(raw, bodyKey) {
   const base = {
-    bg: null,
     body: bodyKey,
     outfit: null,
     top: null,
     bottom: null,
     shoes: null,
-    body_acc: null,
     face_acc: null,
     head_acc: null,
   };
 
   if (!raw || typeof raw !== 'object') return base;
 
-  const merged = {
+  return {
     ...base,
     ...raw,
     body: bodyKey,
   };
-
-  if (merged.bg === 'default') merged.bg = null;
-  return merged;
 }
 
 function hasEquippedOutfit(layers) {
@@ -132,10 +124,8 @@ function hasEquippedOutfit(layers) {
     layers.top ||
     layers.bottom ||
     layers.shoes ||
-    layers.body_acc ||
     layers.face_acc ||
-    layers.head_acc ||
-    (layers.bg && layers.bg !== 'default')
+    layers.head_acc
   );
 }
 
@@ -182,7 +172,6 @@ async function renderEquippedBuffer(layers) {
   const shoeOverBottom = layers.shoes && SHOES_OVER_BOTTOM.has(layers.shoes);
 
   const orderedLayers = [
-    ['bg', layers.bg],
     ['body', layers.body],
     ...(!shoeOverBottom ? [['shoes', layers.shoes]] : []),
     ...(layers.outfit
@@ -192,7 +181,6 @@ async function renderEquippedBuffer(layers) {
           ['top', layers.top],
         ]),
     ...(shoeOverBottom ? [['shoes', layers.shoes]] : []),
-    ['body_acc', layers.body_acc],
     ['face_acc', layers.face_acc],
     ['head_acc', layers.head_acc],
   ].filter(([, name]) => Boolean(name && name !== 'none'));
