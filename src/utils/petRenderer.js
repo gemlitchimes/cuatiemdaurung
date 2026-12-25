@@ -23,7 +23,7 @@ const ITEM_PRICES = {
 };
 
 const SHOES_OVER_BOTTOM = new Set([
-  'Dép tai gấu',
+  'Dép bông tai gấu',
 ]);
 
 const ramCache = new Map();
