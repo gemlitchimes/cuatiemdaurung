@@ -4,6 +4,33 @@ const { EmbedBuilder } = require('discord.js');
 const activeCuoc = new Set();
 const COOLDOWN_SECONDS = 5 * 60; // 5 phút
 
+// Chuyển mọi kiểu thời gian trả về từ Supabase về Unix seconds (10 chữ số)
+function parseUnlockUnix(cdInfo, cooldownSeconds) {
+    const rawUnix = cdInfo?.unlock_unix ?? cdInfo?.next_unlock_unix ?? cdInfo?.retry_at_unix;
+    if (rawUnix !== undefined && rawUnix !== null && Number.isFinite(Number(rawUnix))) {
+        const num = Number(rawUnix);
+        // Phòng trường hợp DB trả về mili-giây (13 chữ số) thay vì giây (10 chữ số)
+        return num > 1e12 ? Math.floor(num / 1000) : Math.floor(num);
+    }
+
+    const rawSeconds = cdInfo?.remaining_seconds ?? cdInfo?.retry_after;
+    if (rawSeconds !== undefined && rawSeconds !== null && Number.isFinite(Number(rawSeconds))) {
+        return Math.floor(Date.now() / 1000 + Math.max(0, Number(rawSeconds)));
+    }
+
+    const rawTime = cdInfo?.unlock_at ?? cdInfo?.next_cuoc_at ?? cdInfo?.last_cuoc ?? cdInfo?.prev_last_cuoc;
+    if (rawTime) {
+        const ms = new Date(rawTime).getTime();
+        if (Number.isFinite(ms)) {
+            // Nếu là prev_last_cuoc / last_cuoc thì cộng thêm COOLDOWN_SECONDS
+            const isPastTime = !cdInfo?.unlock_at && !cdInfo?.next_cuoc_at;
+            return Math.floor((isPastTime ? ms + cooldownSeconds * 1000 : ms) / 1000);
+        }
+    }
+
+    return null;
+}
+
 module.exports = {
     name: 'cuoc',
     aliases: ['c', 'bet'],
@@ -32,18 +59,20 @@ module.exports = {
 
         // Hàm hoàn tác cooldown nếu trừ tiền thất bại hoặc ván cược lỗi giữa chừng
         const rollbackCooldown = async (prevTime) => {
+            if (prevTime === undefined) return; // Không ghi đè nếu RPC không trả về prev_last_cuoc
             try {
                 await supabase
                     .from('economy')
-                    .update({ last_cuoc: prevTime ?? null })
+                    .update({ last_cuoc: prevTime })
                     .eq('user_id', userId);
             } catch {}
         };
 
-        let prevLastCuoc = null;
+        let prevLastCuoc = undefined;
+        let hasSpent = false;
 
         try {
-            // 1. Kiểm tra & đặt cooldown 10 phút trên Supabase
+            // 1. Kiểm tra & đặt cooldown 5 phút trên Supabase
             const { data: cdRows, error: cdError } = await supabase.rpc('check_and_set_cuoc_cooldown', {
                 p_user_id: userId,
                 p_cooldown_seconds: COOLDOWN_SECONDS
@@ -54,10 +83,18 @@ module.exports = {
             }
 
             const cdInfo = Array.isArray(cdRows) ? cdRows[0] : cdRows;
-            prevLastCuoc = cdInfo?.prev_last_cuoc ?? null;
+            if (cdInfo && Object.prototype.hasOwnProperty.call(cdInfo, 'prev_last_cuoc')) {
+                prevLastCuoc = cdInfo.prev_last_cuoc ?? null;
+            }
 
             if (cdInfo && !cdInfo.allowed) {
-                return message.reply(`⏳ Hộp nhạc định mệnh cần thời gian lên dây cót! Bạn có thể thử vận may tiếp **<t:${cdInfo.unlock_unix}:R>**.`);
+                const unlockUnix = parseUnlockUnix(cdInfo, COOLDOWN_SECONDS);
+                if (!unlockUnix) {
+                    // Log ra để kiểm tra chính xác tên key mà Supabase trả về
+                    console.warn('⚠️ check_and_set_cuoc_cooldown trả về thiếu timestamp:', cdInfo);
+                    return message.reply('⏳ Hộp nhạc định mệnh cần thời gian lên dây cót! Bạn vui lòng thử lại sau ít phút nhé.');
+                }
+                return message.reply(`⏳ Hộp nhạc định mệnh cần thời gian lên dây cót! Bạn có thể thử vận may tiếp **<t:${unlockUnix}:R>**.`);
             }
 
             // 2. Trừ tiền cược nguyên tử ngay lập tức
@@ -75,6 +112,8 @@ module.exports = {
                 await rollbackCooldown(prevLastCuoc);
                 return message.reply('🥀 Túi gấm của bạn không đủ <:strawberry:1577198966016049264> cho ván cược này. Hãy ghé điểm danh dưới ánh trăng hoặc ra bìa rừng xin lộc thêm nhé!');
             }
+
+            hasSpent = true;
 
             // 3. Bắt đầu xoay hộp nhạc
             const gambleMsg = await message.reply('<:trang:1582217096413319228> Hộp nhạc định mệnh đang xoay vòng giữa màn sương đêm...');
@@ -125,13 +164,15 @@ module.exports = {
 
             await gambleMsg.edit({ content: '<:win:1582217645334466724> Định mệnh đã gọi tên!', embeds: [resultEmbed] });
         } catch (err) {
-            // Nếu bot gặp lỗi giữa chừng trước khi trả kết quả, hoàn lại tiền cược & cooldown
-            try {
-                await supabase.rpc('update_dau', {
-                    p_user_id: userId,
-                    p_amount: betAmount
-                });
-            } catch {}
+            // Chỉ hoàn lại tiền nếu thực sự đã trừ tiền thành công ở bước 2
+            if (hasSpent) {
+                try {
+                    await supabase.rpc('update_dau', {
+                        p_user_id: userId,
+                        p_amount: betAmount
+                    });
+                } catch {}
+            }
             await rollbackCooldown(prevLastCuoc);
             console.error('❌ Lỗi lệnh mcuoc:', err);
         } finally {

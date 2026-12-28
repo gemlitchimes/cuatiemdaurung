@@ -3,6 +3,30 @@ const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ComponentTyp
 const activeGames = new Set();
 const COOLDOWN_SECONDS = 5 * 60; // 5 phút
 
+function parseUnlockUnix(cdInfo, cooldownSeconds) {
+    const rawUnix = cdInfo?.unlock_unix ?? cdInfo?.next_unlock_unix ?? cdInfo?.retry_at_unix;
+    if (rawUnix !== undefined && rawUnix !== null && Number.isFinite(Number(rawUnix))) {
+        const num = Number(rawUnix);
+        return num > 1e12 ? Math.floor(num / 1000) : Math.floor(num);
+    }
+
+    const rawSeconds = cdInfo?.remaining_seconds ?? cdInfo?.retry_after;
+    if (rawSeconds !== undefined && rawSeconds !== null && Number.isFinite(Number(rawSeconds))) {
+        return Math.floor(Date.now() / 1000 + Math.max(0, Number(rawSeconds)));
+    }
+
+    const rawTime = cdInfo?.unlock_at ?? cdInfo?.next_domin_at ?? cdInfo?.last_domin ?? cdInfo?.prev_last_domin;
+    if (rawTime) {
+        const ms = new Date(rawTime).getTime();
+        if (Number.isFinite(ms)) {
+            const isPastTime = !cdInfo?.unlock_at && !cdInfo?.next_domin_at;
+            return Math.floor((isPastTime ? ms + cooldownSeconds * 1000 : ms) / 1000);
+        }
+    }
+
+    return null;
+}
+
 module.exports = {
     name: 'domin',
     aliases: ['dm', 'mine'],
@@ -28,17 +52,18 @@ module.exports = {
         // Khóa ngay lập tức trước khi gọi async DB
         activeGames.add(userId);
 
-        // Hàm hoàn tác cooldown nếu trừ tiền thất bại hoặc gửi tin nhắn lỗi
+        let prevLastDomin = undefined;
         const rollbackCooldown = async (prevTime) => {
+            if (prevTime === undefined) return;
             try {
                 await supabase
-                    .from('economy') // Đổi thành tên bảng của bạn nếu khác
-                    .update({ last_domin: prevTime ?? null })
+                    .from('economy')
+                    .update({ last_domin: prevTime })
                     .eq('user_id', userId);
             } catch {}
         };
 
-        // 1. Kiểm tra & đặt cooldown 10 phút trên Supabase
+        // 1. Kiểm tra & đặt cooldown 5 phút trên Supabase
         const { data: cdRows, error: cdError } = await supabase.rpc('check_and_set_domin_cooldown', {
             p_user_id: userId,
             p_cooldown_seconds: COOLDOWN_SECONDS
@@ -50,10 +75,18 @@ module.exports = {
         }
 
         const cdInfo = Array.isArray(cdRows) ? cdRows[0] : cdRows;
+        if (cdInfo && Object.prototype.hasOwnProperty.call(cdInfo, 'prev_last_domin')) {
+            prevLastDomin = cdInfo.prev_last_domin ?? null;
+        }
+
         if (cdInfo && !cdInfo.allowed) {
             activeGames.delete(userId);
-            // Hiển thị đếm ngược trực tiếp bằng timestamp của Discord
-            return message.reply(`⏳ Màn sương rừng đêm chưa tan! Bạn có thể tiếp tục thám hiểm **<t:${cdInfo.unlock_unix}:R>**.`);
+            const unlockUnix = parseUnlockUnix(cdInfo, COOLDOWN_SECONDS);
+            if (!unlockUnix) {
+                console.warn('⚠️ check_and_set_domin_cooldown trả về thiếu timestamp:', cdInfo);
+                return message.reply('⏳ Màn sương rừng đêm chưa tan! Bạn vui lòng thử lại sau ít phút nhé.');
+            }
+            return message.reply(`⏳ Màn sương rừng đêm chưa tan! Bạn có thể tiếp tục thám hiểm **<t:${unlockUnix}:R>**.`);
         }
 
         // 2. Trừ tiền cược nguyên tử
@@ -63,13 +96,13 @@ module.exports = {
         });
 
         if (spendError) {
-            await rollbackCooldown(cdInfo?.prev_last_domin);
+            await rollbackCooldown(prevLastDomin);
             activeGames.delete(userId);
             return message.reply(`❌ Lỗi Database: \`${spendError.message}\``);
         }
 
         if (!paid) {
-            await rollbackCooldown(cdInfo?.prev_last_domin);
+            await rollbackCooldown(prevLastDomin);
             activeGames.delete(userId);
             return message.reply('🥀 Túi gấm của bạn không đủ <:strawberry:1577198966016049264> để mở lối vào khu rừng cổ này!');
         }
@@ -146,7 +179,7 @@ module.exports = {
             try {
                 await supabase.rpc('update_dau', { p_user_id: userId, p_amount: betAmount });
             } catch {}
-            await rollbackCooldown(cdInfo?.prev_last_domin);
+            await rollbackCooldown(prevLastDomin);
             activeGames.delete(userId);
             return;
         }
@@ -164,7 +197,6 @@ module.exports = {
             isProcessing = true;
 
             try {
-                // XỬ LÝ CHỐT LỜI
                 if (i.customId === 'mine_cashout') {
                     if (safeClicks === 0) return;
 
@@ -197,7 +229,6 @@ module.exports = {
                     return;
                 }
 
-                // XỬ LÝ BẤM Ô ĐẤT
                 const index = parseInt(i.customId.replace('mine_', ''), 10);
                 if (isNaN(index) || clicked.has(index)) return;
                 clicked.add(index);
