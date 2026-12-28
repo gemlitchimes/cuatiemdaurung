@@ -68,6 +68,7 @@ const client = new Client({
 });
 
 client.commands = new Collection();
+client.aliases = new Collection();
 const PREFIXES = ['m', 'M', '.'];
 const ONE_MINUTE = 60 * 1000;
 const THREE_DAYS = 3 * 24 * 60 * 60 * 1000;
@@ -82,7 +83,17 @@ if (fs.existsSync(commandsPath)) {
     for (const file of commandFiles) {
         const command = require(path.join(commandsPath, file));
         if ('name' in command && 'execute' in command) {
-            client.commands.set(command.name, command);
+            const commandName = command.name.toLowerCase();
+            client.commands.set(commandName, command);
+
+            if (Array.isArray(command.aliases)) {
+                for (const alias of command.aliases) {
+                    const aliasName = String(alias).toLowerCase();
+                    if (!client.aliases.has(aliasName)) {
+                        client.aliases.set(aliasName, commandName);
+                    }
+                }
+            }
         }
     }
 }
@@ -183,10 +194,13 @@ client.on('messageCreate', async (message) => {
         if (!matchedPrefix) return;
 
         const args = message.content.slice(matchedPrefix.length).trim().split(/ +/);
-        const commandName = (args.shift() || '').toLowerCase();
-        if (!commandName) return;
+        const inputName = (args.shift() || '').toLowerCase();
+        if (!inputName) return;
 
-        const command = client.commands.get(commandName);
+        const resolvedName = client.commands.has(inputName)
+            ? inputName
+            : client.aliases.get(inputName);
+        const command = resolvedName ? client.commands.get(resolvedName) : null;
         if (!command) return;
 
         await command.execute(message, args, null, null, supabase);
@@ -198,7 +212,8 @@ client.on('messageCreate', async (message) => {
             .eq('user_id', userId);
 
         if (qPets && qPets.length > 0) {
-            const validQuestNames = PREFIXES.map(prefix => prefix + commandName);
+            const canonicalName = command.name.toLowerCase();
+            const validQuestNames = PREFIXES.map(prefix => prefix + canonicalName);
 
             for (const pet of qPets) {
                 if (validQuestNames.includes(pet.daily_quest) && !pet.quest_status) {
@@ -230,7 +245,7 @@ client.on('messageCreate', async (message) => {
                             : '';
 
                         await message.channel.send(
-                            `<:win:1582217645334466724> **Giai điệu hoàn mỹ!** <@${userId}> vừa thực hiện xong lệnh \`${commandName}\`, hoàn thành tâm nguyện của anh chồng **${petName}** và được thưởng nóng **${reward.toLocaleString('en-US')} <:strawberry:1577198966016049264>** (**+${QUEST_AFFECTION_BONUS} điểm cảm tình**)!${levelUpText}`
+                            `<:win:1582217645334466724> **Giai điệu hoàn mỹ!** <@${userId}> vừa thực hiện xong lệnh \`${canonicalName}\`, hoàn thành tâm nguyện của anh chồng **${petName}** và được thưởng nóng **${reward.toLocaleString('en-US')} <:strawberry:1577198966016049264>** (**+${QUEST_AFFECTION_BONUS} điểm cảm tình**)!${levelUpText}`
                         );
                     }
                 }
