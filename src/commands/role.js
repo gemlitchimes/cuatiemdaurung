@@ -2,6 +2,7 @@ const { PermissionsBitField } = require('discord.js');
 
 module.exports = {
     name: 'role',
+    aliases: ['r', 'quyenrole', 'caprole'],
     description: 'Quét, gỡ hoặc cấp lại role tự động theo điều kiện tuổi và Creator dành cho Admin',
     async execute(message, args) {
         // 1. Chặn người dùng thường, chỉ Admin mới được dùng

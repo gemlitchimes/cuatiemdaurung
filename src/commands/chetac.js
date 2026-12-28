@@ -16,6 +16,7 @@ const buildProgressBar = (percent) => {
 
 module.exports = {
     name: 'chetac',
+    aliases: ['ct', 'craft', 'ren'],
     description: 'Chế tác trang sức ánh trăng từ nguyên liệu trong túi',
     async execute(message, args, db, userData, supabase) {
         const ownerId = message.author.id;

@@ -3,6 +3,7 @@ const { isAuthorized } = require('../utils/permissions');
 
 module.exports = {
     name: 'shop',
+    aliases: ['s', 'cuahang', 'ch'],
     description: 'Mở Cửa Hàng Ánh Trăng (Link Private & Đón Anh Chồng)',
     async execute(message, args, db, userData, supabase) {
         const { data: chars } = await supabase.from('characters').select('*').order('id', { ascending: true });

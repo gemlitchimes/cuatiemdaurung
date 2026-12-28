@@ -2,6 +2,7 @@ const { EmbedBuilder } = require('discord.js');
 
 module.exports = {
     name: 'give',
+    aliases: ['g', 'chuyen', 'tang'],
     description: 'Gửi tặng lộc rừng đêm cho cư dân khác',
     async execute(message, args, db, userData, supabase) {
         const targetUser = message.mentions.users.first();

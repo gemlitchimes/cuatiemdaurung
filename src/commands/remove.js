@@ -3,6 +3,7 @@ const { isAuthorized } = require('../utils/permissions'); // Gọi hàm check qu
 
 module.exports = {
     name: 'remove',
+    aliases: ['rm', 'tru', 'xoadau'],
     description: 'Thu hồi Dâu từ túi gấm cư dân về lại kho báu rừng đêm',
     async execute(message, args, db, userData, supabase) {
         // KIỂM TRA QUYỀN (Admin hoặc Role được cấp phép)

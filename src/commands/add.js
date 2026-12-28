@@ -3,6 +3,7 @@ const { isAuthorized } = require('../utils/permissions'); // Gọi hàm check qu
 
 module.exports = {
     name: 'add',
+    aliases: ['a', 'cong', 'themdau'],
     description: 'Trao tặng Dâu từ kho báu rừng đêm cho cư dân',
     async execute(message, args, db, userData, supabase) {
         // KIỂM TRA QUYỀN

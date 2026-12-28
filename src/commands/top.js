@@ -2,6 +2,7 @@ const { EmbedBuilder } = require('discord.js');
 
 module.exports = {
     name: 'top',
+    aliases: ['t', 'bxh', 'bangxephang', 'rank'],
     description: 'Xem bảng vàng phú hộ của khu rừng đêm',
     async execute(message, args, db, userData, supabase) {
         // Truy xuất top 10 người có số Dâu cao nhất, sắp xếp giảm dần

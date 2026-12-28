@@ -11,6 +11,7 @@ const { SEEDS, MATERIALS } = require('../utils/gameItems');
 
 module.exports = {
     name: 'store',
+    aliases: ['st', 'tiem', 'mua'],
     description: 'Mở Tiệm Hạt Giống & Nguyên Liệu Rừng Đêm',
     async execute(message, args, db, userData, supabase) {
         const ownerId = message.author.id;

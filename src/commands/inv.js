@@ -11,6 +11,7 @@ const { updatePetAffection } = require('../utils/affection');
 
 module.exports = {
     name: 'inv',
+    aliases: ['i', 'kho', 'tui'],
     description: 'Kiểm tra túi đồ hạt giống, nguyên liệu và trang sức đã chế tác',
     async execute(message, args, db, userData, supabase) {
         const ownerId = message.author.id;

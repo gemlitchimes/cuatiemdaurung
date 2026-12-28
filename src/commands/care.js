@@ -48,6 +48,7 @@ const checkIsSameDayVN = (time1, time2) => {
 
 module.exports = {
   name: 'care',
+  aliases: ['c', 'chamsoc', 'cs', 'henho', 'hh'],
   description: 'Chăm sóc, dỗ dành và hẹn hò cùng anh chồng dưới ánh trăng',
   async execute(message, args, db, userData, supabase) {
     const userId = message.author.id;

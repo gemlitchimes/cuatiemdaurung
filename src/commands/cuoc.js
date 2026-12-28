@@ -6,6 +6,7 @@ const COOLDOWN_SECONDS = 5 * 60; // 5 phút
 
 module.exports = {
     name: 'cuoc',
+    aliases: ['c', 'bet'],
     description: 'Thử vận may giữa rừng đêm (tỷ lệ 50/50)',
     async execute(message, args, db, userData, supabase) {
         const userId = message.author.id;

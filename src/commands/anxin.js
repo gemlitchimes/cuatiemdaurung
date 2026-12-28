@@ -6,6 +6,7 @@ const cooldowns = new Map();
 
 module.exports = {
     name: 'anxin',
+    aliases: ['ax', 'xinloc', 'loc'],
     description: 'Lang thang khắp khu rừng đêm xin lộc ánh trăng',
     async execute(message, args, db, userData, supabase) {
         const userId = message.author.id;

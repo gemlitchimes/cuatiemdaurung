@@ -2,6 +2,7 @@ const { EmbedBuilder, ActionRowBuilder, RoleSelectMenuBuilder, PermissionsBitFie
 
 module.exports = {
     name: 'permit',
+    aliases: ['pm', 'quyen', 'capquyen'],
     description: 'Trao chìa khóa quản lý khu rừng đêm (Chỉ dành cho Admin)',
     async execute(message, args, db, userData, supabase) {
         // KHÓA CỨNG: Lệnh này CHỈ Admin gốc mới được xài, cấm tuyệt đối role được ủy quyền dùng lệnh này!

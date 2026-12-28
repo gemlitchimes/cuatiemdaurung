@@ -68,7 +68,7 @@ const client = new Client({
 });
 
 client.commands = new Collection();
-const PREFIX = 'm';
+const PREFIXES = ['m', 'M', '.'];
 const ONE_MINUTE = 60 * 1000;
 const THREE_DAYS = 3 * 24 * 60 * 60 * 1000;
 const QUEST_AFFECTION_BONUS = 30;
@@ -112,6 +112,7 @@ client.on('messageCreate', async (message) => {
 
     const userId = message.author.id;
     const now = Date.now();
+    const matchedPrefix = PREFIXES.find(prefix => message.content.startsWith(prefix));
 
     try {
         // --- A. CỘNG DÂU KHI CHAT (GLOBAL) ---
@@ -178,11 +179,13 @@ client.on('messageCreate', async (message) => {
             }
         }
 
-        // --- C. CHẠY LỆNH TEXT (PREFIX 'm') ---
-        if (!message.content.startsWith(PREFIX)) return;
+        // --- C. CHẠY LỆNH TEXT (PREFIX 'm', 'M', '.') ---
+        if (!matchedPrefix) return;
 
-        const args = message.content.slice(PREFIX.length).trim().split(/ +/);
-        const commandName = args.shift().toLowerCase();
+        const args = message.content.slice(matchedPrefix.length).trim().split(/ +/);
+        const commandName = (args.shift() || '').toLowerCase();
+        if (!commandName) return;
+
         const command = client.commands.get(commandName);
         if (!command) return;
 
@@ -195,8 +198,10 @@ client.on('messageCreate', async (message) => {
             .eq('user_id', userId);
 
         if (qPets && qPets.length > 0) {
+            const validQuestNames = PREFIXES.map(prefix => prefix + commandName);
+
             for (const pet of qPets) {
-                if (pet.daily_quest === PREFIX + commandName && !pet.quest_status) {
+                if (validQuestNames.includes(pet.daily_quest) && !pet.quest_status) {
                     const reward = Math.floor(Math.random() * (10000 - 5000 + 1)) + 5000;
                     const { data: eco } = await supabase
                         .from('economy')
@@ -233,7 +238,7 @@ client.on('messageCreate', async (message) => {
         }
     } catch (error) {
         console.error('❌ Lỗi khi xử lý tin nhắn/lệnh:', error);
-        if (message.content.startsWith(PREFIX)) {
+        if (matchedPrefix) {
             message.reply('🌫️ Màn sương rừng đêm vừa làm gián đoạn phép thuật, đã có lỗi xảy ra khi thực thi lệnh này!').catch(() => {});
         }
     }

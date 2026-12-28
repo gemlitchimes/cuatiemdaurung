@@ -56,6 +56,7 @@ const EMOJI_LIST = ['🕺', '🤵', '🦸‍♂️', '🧛‍♂️', '🧝‍�
 
 module.exports = {
     name: 'song',
+    aliases: ['sg', 'thi', 'cuocthi'],
     description: 'Mở cổng bình chọn Đại Hội Chồng Khỏe Chồng Đẹp dưới ánh trăng',
     async execute(message, args, db, userData, supabase) {
         // 1. KIỂM TRA QUYỀN

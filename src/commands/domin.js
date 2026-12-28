@@ -5,6 +5,7 @@ const COOLDOWN_SECONDS = 5 * 60; // 5 phút
 
 module.exports = {
     name: 'domin',
+    aliases: ['dm', 'mine'],
     description: 'Thám hiểm rừng đêm dò bẫy cổ tìm pha lê ánh trăng (Giống game Mines)',
     async execute(message, args, db, userData, supabase) {
         const userId = message.author.id;

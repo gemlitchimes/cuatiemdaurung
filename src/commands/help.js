@@ -2,6 +2,7 @@ const { EmbedBuilder } = require('discord.js');
 
 module.exports = {
     name: 'help',
+    aliases: ['h', 'trogiup', 'camnang', 'guide', 'manual', 'commands'],
     description: 'Xem cẩm nang hướng dẫn của khu rừng đêm',
     async execute(message, args, db, userData, supabase) {
         const helpEmbed = new EmbedBuilder()

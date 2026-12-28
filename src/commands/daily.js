@@ -2,6 +2,7 @@ const { EmbedBuilder } = require('discord.js');
 
 module.exports = {
     name: 'daily',
+    aliases: ['di', 'diemdanh', 'dd'],
     description: 'Điểm danh dưới ánh trăng nhận lộc rừng đêm',
     async execute(message, args, db, userData, supabase) {
         const now = Date.now();

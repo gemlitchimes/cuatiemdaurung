@@ -191,6 +191,7 @@ async function buildPayload(userId, session, locked = false) {
 
 module.exports = {
   name: 'thaydo',
+  aliases: ['td', 'outfit', 'do'],
   description: 'Thử và thay đồ riêng cho từng chồng đã sở hữu',
   async execute(message, args, db, userData, supabase) {
     const userId = message.author.id;
