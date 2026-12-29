@@ -28,7 +28,7 @@ function getAffectionInfo(rawPoints = 0) {
             points,
             isMax: true,
             percent: 100,
-            bar: '🩷'.repeat(10),
+            bar: '<:aff_prg_0:1587520309282607217>'.repeat(10),
             progressText: `${points.toLocaleString('en-US')} điểm (Tối đa)`
         };
     }
@@ -38,7 +38,7 @@ function getAffectionInfo(rawPoints = 0) {
     const ratio = Math.min(1, Math.max(0, progressInTier / span));
     const filled = Math.floor(ratio * 10);
     const percent = Math.floor(ratio * 100);
-    const bar = '🩷'.repeat(filled) + '🤍'.repeat(10 - filled);
+    const bar = '<:aff_prg_0:1587520309282607217>'.repeat(filled) + '<:aff_prg_1:1587520311786733700>'.repeat(10 - filled);
 
     return {
         ...current,
