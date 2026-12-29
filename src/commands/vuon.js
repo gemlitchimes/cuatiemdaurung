@@ -23,13 +23,19 @@ module.exports = {
 
         const renderGarden = async () => {
             const now = Date.now();
-            let { data: garden } = await supabase
+            const { data: fetchedGarden, error: fetchError } = await supabase
                 .from('user_gardens')
                 .select('*')
                 .eq('user_id', ownerId)
                 .maybeSingle();
 
-            if (!garden) {
+            if (fetchError) {
+                console.error('[VUON_RENDER_ERROR]', fetchError);
+            }
+
+            let garden = fetchedGarden;
+
+            if (!garden && !fetchError) {
                 const { data: created } = await supabase
                     .from('user_gardens')
                     .insert([{ user_id: ownerId }])
@@ -172,7 +178,9 @@ module.exports = {
 
             // TRẠNG THÁI PHÁT TRIỂN: NẢY MẦM / RA HOA
             const isBlooming = garden.is_cared || progress >= 45;
-            const stageTitle = isBlooming ? '<:prg_1:1582078471998279710> Cây Đang Ra Hoa Dưới Trăng' : '<:sprout:1582080553816170596> Mầm Non Đang Vươn Mình';
+            const stageTitle = isBlooming
+                ? '<:prg_1:1582078471998279710> Cây Đang Ra Hoa Dưới Trăng'
+                : '<:sprout:1582080553816170596> Mầm Non Đang Vươn Mình';
             const stageImage = isBlooming ? GARDEN_IMAGES.bloom : GARDEN_IMAGES.sprout;
             const careStatusText = garden.is_cared
                 ? `<:win:1582217645334466724> Đã tưới sương đầy đủ (Dự kiến thu: **${seed.caredYield.toLocaleString('en-US')}** <:strawberry:1577198966016049264>)`
@@ -205,144 +213,264 @@ module.exports = {
         const msg = await message.reply(initialPayload);
         const collector = msg.createMessageComponentCollector({ time: 300000 });
 
+        let isProcessing = false;
+
         collector.on('collect', async i => {
             if (i.customId !== 'vuon_help_care' && i.user.id !== ownerId) {
-                return i.reply({ content: '🥀 Đây là khu vườn riêng của người khác, em đừng tự ý chạm vào nhé!', ephemeral: true });
-            }
-
-            // 1. GIEO HẠT TỪ TÚI ĐỒ
-            if (i.isStringSelectMenu() && i.customId === 'vuon_plant_seed') {
-                const seed = SEEDS[i.values[0]];
-                if (!seed) return;
-
-                const { data: current } = await supabase
-                    .from('user_gardens')
-                    .select('seed_id')
-                    .eq('user_id', ownerId)
-                    .maybeSingle();
-
-                if (current && current.seed_id) {
-                    return i.reply({ content: '<:sprout:1582080553816170596> Chậu của em đang có cây trồng rồi!', ephemeral: true });
-                }
-
-                // Trừ 1 hạt giống trong túi đồ nguyên tử
-                const { data: consumed } = await supabase.rpc('consume_items', {
-                    p_user_id: ownerId,
-                    p_items: [{ item_id: seed.id, qty: 1 }]
-                });
-
-                if (!consumed) {
-                    return i.reply({ content: `🥀 Em không còn **${seed.name}** trong túi đồ nữa! Hãy ghé \`mstore\` mua thêm nhé.`, ephemeral: true });
-                }
-
-                const now = Date.now();
-                const totalMs = seed.hours * 60 * 60 * 1000;
-                const careDueAt = now + Math.floor(totalMs * 0.4);
-                const harvestAt = now + totalMs;
-
-                await supabase.from('user_gardens').upsert({
-                    user_id: ownerId,
-                    seed_id: seed.id,
-                    planted_at: now,
-                    care_due_at: careDueAt,
-                    harvest_at: harvestAt,
-                    is_cared: false
-                });
-
-                const updated = await renderGarden();
-                await i.update(updated);
-                return i.followUp({
-                    content: `<:win:1582217645334466724> Em đã gieo **1x ${seed.name}** từ túi đồ! Nhớ quay lại tưới sương vào <t:${Math.floor(careDueAt / 1000)}:R> nhé.`,
+                return i.reply({
+                    content: '🥀 Đây là khu vườn riêng của người khác, em đừng tự ý chạm vào nhé!',
                     ephemeral: true
                 });
             }
 
-            // 2. TƯỚI SƯƠNG & BẮT SÂU
-            if (i.isButton() && i.customId === 'vuon_care') {
-                await supabase.from('user_gardens').update({ is_cared: true }).eq('user_id', ownerId);
-                const updated = await renderGarden();
-                await i.update(updated);
-                return i.followUp({ content: '<:tuoi:1582081459861069885> Em đã tưới sương đêm và xua bọ thành công!', ephemeral: true });
-            }
-
-            // 3. TƯỚI PHỤ GIÚP CHỦ VƯỜN
-            if (i.isButton() && i.customId === 'vuon_help_care') {
-                if (i.user.id === ownerId) {
-                    return i.reply({ content: '<:trang:1582217096413319228> Em là chủ vườn, hãy bấm nút **Tưới Sương & Bắt Sâu** màu xanh nhé!', ephemeral: true });
-                }
-
-                const { data: helped } = await supabase
-                    .from('user_gardens')
-                    .update({ is_cared: true })
-                    .eq('user_id', ownerId)
-                    .eq('is_cared', false)
-                    .select()
-                    .maybeSingle();
-
-                if (!helped) {
-                    return i.reply({ content: '<:win:1582217645334466724> Cây này vừa được tưới sương rồi!', ephemeral: true });
-                }
-
-                await supabase.rpc('update_dau', { p_user_id: i.user.id, p_amount: 1000 });
-                const updated = await renderGarden();
-                await i.update(updated);
-                return i.followUp({
-                    content: `<:tuoi_nuoc:1582212911105970398> Cảm ơn ${i.user} đã tưới sương phụ giúp vườn của ${message.author}! Khu rừng đêm tặng bạn **1.000** <:strawberry:1577198966016049264>.`,
-                    ephemeral: false
+            if (i.isButton() && i.customId === 'vuon_help_care' && i.user.id === ownerId) {
+                return i.reply({
+                    content: '<:trang:1582217096413319228> Em là chủ vườn, hãy bấm nút **Tưới Sương & Bắt Sâu** màu xanh nhé!',
+                    ephemeral: true
                 });
             }
 
-            // 4. THU HOẠCH DÂU CHÍN
-            if (i.isButton() && i.customId === 'vuon_harvest') {
-                const now = Date.now();
-                const { data: garden } = await supabase
-                    .from('user_gardens')
-                    .select('*')
-                    .eq('user_id', ownerId)
-                    .maybeSingle();
+            if (isProcessing) {
+                return i.reply({
+                    content: '⏳ Đang xử lý thao tác trước đó, em đợi xíu nhé!',
+                    ephemeral: true
+                });
+            }
 
-                if (!garden || !garden.seed_id || now < Number(garden.harvest_at)) {
-                    return i.reply({ content: '⏳ Cây chưa sẵn sàng thu hoạch!', ephemeral: true });
-                }
+            isProcessing = true;
 
-                const seed = SEEDS[garden.seed_id];
-                const reward = garden.is_cared ? seed.caredYield : seed.normalYield;
+            try {
+                // Giữ kết nối interaction ngay lập tức để tránh hết hạn 3 giây của Discord
+                await i.deferUpdate();
 
-                const { data: cleared } = await supabase
-                    .from('user_gardens')
-                    .update({
-                        seed_id: null,
-                        planted_at: null,
-                        care_due_at: null,
-                        harvest_at: null,
+                // 1. GIEO HẠT TỪ TÚI ĐỒ
+                if (i.isStringSelectMenu() && i.customId === 'vuon_plant_seed') {
+                    const seed = SEEDS[i.values[0]];
+                    if (!seed) return;
+
+                    const { data: current, error: currentError } = await supabase
+                        .from('user_gardens')
+                        .select('seed_id')
+                        .eq('user_id', ownerId)
+                        .maybeSingle();
+
+                    if (currentError) {
+                        console.error('[VUON_PLANT_CHECK_ERROR]', currentError);
+                        return i.followUp({ content: '⚠️ Lỗi kiểm tra chậu cây, em thử lại nhé!', ephemeral: true });
+                    }
+
+                    if (current && current.seed_id) {
+                        const updated = await renderGarden();
+                        await i.editReply(updated);
+                        return i.followUp({
+                            content: '<:sprout:1582080553816170596> Chậu của em đang có cây trồng rồi!',
+                            ephemeral: true
+                        });
+                    }
+
+                    // Trừ 1 hạt giống trong túi đồ nguyên tử
+                    const { data: consumed, error: consumeError } = await supabase.rpc('consume_items', {
+                        p_user_id: ownerId,
+                        p_items: [{ item_id: seed.id, qty: 1 }]
+                    });
+
+                    if (consumeError) {
+                        console.error('[VUON_CONSUME_ERROR]', consumeError);
+                        return i.followUp({ content: '⚠️ Lỗi trừ hạt giống trong túi, em thử lại nhé!', ephemeral: true });
+                    }
+
+                    if (!consumed) {
+                        const updated = await renderGarden();
+                        await i.editReply(updated);
+                        return i.followUp({
+                            content: `🥀 Em không còn **${seed.name}** trong túi đồ nữa! Hãy ghé \`mstore\` mua thêm nhé.`,
+                            ephemeral: true
+                        });
+                    }
+
+                    const now = Date.now();
+                    const totalMs = seed.hours * 60 * 60 * 1000;
+                    const careDueAt = now + Math.floor(totalMs * 0.4);
+                    const harvestAt = now + totalMs;
+
+                    const { error: plantError } = await supabase.from('user_gardens').upsert({
+                        user_id: ownerId,
+                        seed_id: seed.id,
+                        planted_at: now,
+                        care_due_at: careDueAt,
+                        harvest_at: harvestAt,
                         is_cared: false
-                    })
-                    .eq('user_id', ownerId)
-                    .eq('seed_id', garden.seed_id)
-                    .select()
-                    .maybeSingle();
+                    });
 
-                if (!cleared) {
-                    return i.reply({ content: '🥀 Chậu này đã được thu hoạch rồi!', ephemeral: true });
+                    if (plantError) {
+                        console.error('[VUON_PLANT_UPSERT_ERROR]', plantError);
+                        return i.followUp({ content: '⚠️ Lỗi lưu dữ liệu gieo hạt, em báo admin kiểm tra nhé!', ephemeral: true });
+                    }
+
+                    const updated = await renderGarden();
+                    await i.editReply(updated);
+                    return i.followUp({
+                        content: `<:win:1582217645334466724> Em đã gieo **1x ${seed.name}** từ túi đồ! Nhớ quay lại tưới sương vào <t:${Math.floor(careDueAt / 1000)}:R> nhé.`,
+                        ephemeral: true
+                    });
                 }
 
-                const { data: newBalance } = await supabase.rpc('update_dau', {
-                    p_user_id: ownerId,
-                    p_amount: reward
-                });
+                // 2. TƯỚI SƯƠNG & BẮT SÂU
+                if (i.isButton() && i.customId === 'vuon_care') {
+                    const { data: cared, error: careError } = await supabase
+                        .from('user_gardens')
+                        .update({ is_cared: true })
+                        .eq('user_id', ownerId)
+                        .not('seed_id', 'is', null)
+                        .eq('is_cared', false)
+                        .select()
+                        .maybeSingle();
 
-                const updated = await renderGarden();
-                await i.update(updated);
-                return i.followUp({
-                    content: `<:thu_hoach:1582213549160403044> Em đã thu hoạch **${seed.cropName}** và nhận được **${reward.toLocaleString('en-US')}** <:strawberry:1577198966016049264>! *(Túi gấm hiện có: **${Number(newBalance).toLocaleString('en-US')}** <:strawberry:1577198966016049264>)*`,
+                    if (careError) {
+                        console.error('[VUON_CARE_ERROR]', careError);
+                        return i.followUp({ content: '⚠️ Lỗi tưới sương, em thử bấm lại nhé!', ephemeral: true });
+                    }
+
+                    const updated = await renderGarden();
+                    await i.editReply(updated);
+
+                    if (!cared) {
+                        return i.followUp({
+                            content: '<:win:1582217645334466724> Cây này đã được tưới sương hoặc thu hoạch rồi!',
+                            ephemeral: true
+                        });
+                    }
+
+                    return i.followUp({
+                        content: '<:tuoi:1582081459861069885> Em đã tưới sương đêm và xua bọ thành công!',
+                        ephemeral: true
+                    });
+                }
+
+                // 3. TƯỚI PHỤ GIÚP CHỦ VƯỜN
+                if (i.isButton() && i.customId === 'vuon_help_care') {
+                    const { data: helped, error: helpError } = await supabase
+                        .from('user_gardens')
+                        .update({ is_cared: true })
+                        .eq('user_id', ownerId)
+                        .not('seed_id', 'is', null)
+                        .eq('is_cared', false)
+                        .select()
+                        .maybeSingle();
+
+                    if (helpError) {
+                        console.error('[VUON_HELP_CARE_ERROR]', helpError);
+                        return i.followUp({ content: '⚠️ Lỗi tưới phụ, bạn thử bấm lại nhé!', ephemeral: true });
+                    }
+
+                    if (!helped) {
+                        const updated = await renderGarden();
+                        await i.editReply(updated);
+                        return i.followUp({
+                            content: '<:win:1582217645334466724> Cây này vừa được tưới sương hoặc đã thu hoạch rồi!',
+                            ephemeral: true
+                        });
+                    }
+
+                    await supabase.rpc('update_dau', { p_user_id: i.user.id, p_amount: 1000 });
+                    const updated = await renderGarden();
+                    await i.editReply(updated);
+                    return i.followUp({
+                        content: `<:tuoi_nuoc:1582212911105970398> Cảm ơn ${i.user} đã tưới sương phụ giúp vườn của ${message.author}! Khu rừng đêm tặng bạn **1.000** <:strawberry:1577198966016049264>.`,
+                        ephemeral: false
+                    });
+                }
+
+                // 4. THU HOẠCH DÂU CHÍN
+                if (i.isButton() && i.customId === 'vuon_harvest') {
+                    const now = Date.now();
+                    const { data: garden, error: gardenError } = await supabase
+                        .from('user_gardens')
+                        .select('*')
+                        .eq('user_id', ownerId)
+                        .maybeSingle();
+
+                    if (gardenError) {
+                        console.error('[VUON_HARVEST_SELECT_ERROR]', gardenError);
+                        return i.followUp({ content: '⚠️ Lỗi kết nối dữ liệu vườn, em thử bấm lại nhé!', ephemeral: true });
+                    }
+
+                    if (!garden || !garden.seed_id || !SEEDS[garden.seed_id]) {
+                        const updated = await renderGarden();
+                        await i.editReply(updated);
+                        return i.followUp({
+                            content: '🥀 Chậu này đã được thu hoạch rồi! Mình vừa cập nhật lại bảng vườn cho em.',
+                            ephemeral: true
+                        });
+                    }
+
+                    if (now < Number(garden.harvest_at)) {
+                        return i.followUp({ content: '⏳ Cây chưa sẵn sàng thu hoạch!', ephemeral: true });
+                    }
+
+                    const seed = SEEDS[garden.seed_id];
+                    const reward = garden.is_cared ? seed.caredYield : seed.normalYield;
+
+                    const { data: cleared, error: clearError } = await supabase
+                        .from('user_gardens')
+                        .update({
+                            seed_id: null,
+                            planted_at: null,
+                            care_due_at: null,
+                            harvest_at: null,
+                            is_cared: false
+                        })
+                        .eq('user_id', ownerId)
+                        .eq('seed_id', garden.seed_id)
+                        .select()
+                        .maybeSingle();
+
+                    if (clearError) {
+                        console.error('[VUON_HARVEST_CLEAR_ERROR]', clearError);
+                        return i.followUp({ content: '⚠️ Lỗi khi thu hoạch chậu cây, em thử bấm lại nhé!', ephemeral: true });
+                    }
+
+                    if (!cleared) {
+                        const updated = await renderGarden();
+                        await i.editReply(updated);
+                        return i.followUp({ content: '🥀 Chậu này đã được thu hoạch rồi!', ephemeral: true });
+                    }
+
+                    const { data: newBalance, error: dauError } = await supabase.rpc('update_dau', {
+                        p_user_id: ownerId,
+                        p_amount: reward
+                    });
+
+                    if (dauError) {
+                        console.error('[VUON_UPDATE_DAU_ERROR]', dauError);
+                    }
+
+                    const updated = await renderGarden();
+                    await i.editReply(updated);
+                    return i.followUp({
+                        content: `<:thu_hoach:1582213549160403044> Em đã thu hoạch **${seed.cropName}** và nhận được **${reward.toLocaleString('en-US')}** <:strawberry:1577198966016049264>! *(Túi gấm hiện có: **${Number(newBalance || 0).toLocaleString('en-US')}** <:strawberry:1577198966016049264>)*`,
+                        ephemeral: true
+                    });
+                }
+
+                // 5. LÀM MỚI
+                if (i.isButton() && i.customId === 'vuon_refresh') {
+                    const updated = await renderGarden();
+                    return i.editReply(updated);
+                }
+            } catch (err) {
+                console.error('[VUON_COLLECTOR_ERROR]', err);
+                const errPayload = {
+                    content: '⚠️ Có lỗi xảy ra khi xử lý, em thử gõ lại `mvuon` nhé!',
                     ephemeral: true
-                });
-            }
-
-            // 5. LÀM MỚI
-            if (i.isButton() && i.customId === 'vuon_refresh') {
-                const updated = await renderGarden();
-                return i.update(updated);
+                };
+                if (i.deferred || i.replied) {
+                    await i.followUp(errPayload).catch(() => {});
+                } else {
+                    await i.reply(errPayload).catch(() => {});
+                }
+            } finally {
+                isProcessing = false;
             }
         });
     }

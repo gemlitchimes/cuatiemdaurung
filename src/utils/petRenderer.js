@@ -1,10 +1,18 @@
 const { createCanvas, loadImage } = require('@napi-rs/canvas');
-// 1199 x 1312
-const CANVAS_W = 1199;
-const CANVAS_H = 1312;
+
+// Giữ đúng tỉ lệ gốc 1199 x 1312 nhưng xuất ở 702 x 768 để giảm ~3 lần lượng pixel xử lý trên Oppo A12.
+// Nếu muốn quay lại ảnh gốc, chỉ cần đổi lại 1199 và 1312.
+const CANVAS_W = 702;
+const CANVAS_H = 768;
+
 const ASSETS_BASE = 'https://assests-4lf.pages.dev/careAssets';
 const MANIFEST_URL = `${ASSETS_BASE}/manifest.json`;
-const MAX_CACHE_IMAGES = 80;
+
+// Lưu buffer PNG nén (~100-250KB/ảnh) thay vì ảnh giải mã thô (~6.3MB/ảnh) để tiết kiệm hàng trăm MB RAM
+const MAX_ASSET_BUFFER_CACHE = 60;
+const MAX_RENDER_CACHE = 20;
+const MAX_CONCURRENT_RENDERS = 2;
+const FETCH_TIMEOUT_MS = 8000;
 
 const SLOTS = [
   { key: 'body', label: 'Nhân vật (body)', defaultPrice: 0 },
@@ -20,12 +28,43 @@ const ITEM_PRICES = {
   'outfit/Hầu gái': 30000,
 };
 
-const SHOES_OVER_BOTTOM = new Set([
+const SHOES_OVER_BOTTOM = [
   'Dép bông tai gấu',
-]);
+];
 
-const ramCache = new Map();
+const assetBufferCache = new Map();
+const renderCache = new Map();
+const inflightFetches = new Map();
 let manifestCache = { data: null, expiresAt: 0 };
+
+// Hàng đợi giới hạn số ảnh vẽ song song để tránh nghẽn CPU/RAM khi nhiều người bấm cùng lúc
+let activeRenders = 0;
+const renderQueue = [];
+
+function runWithRenderLimit(task) {
+  return new Promise((resolve, reject) => {
+    const execute = async () => {
+      activeRenders++;
+      try {
+        resolve(await task());
+      } catch (err) {
+        reject(err);
+      } finally {
+        activeRenders--;
+        if (renderQueue.length > 0) {
+          const next = renderQueue.shift();
+          next();
+        }
+      }
+    };
+
+    if (activeRenders < MAX_CONCURRENT_RENDERS) {
+      execute();
+    } else {
+      renderQueue.push(execute);
+    }
+  });
+}
 
 function foldText(str) {
   return String(str || '')
@@ -37,13 +76,44 @@ function foldText(str) {
     .trim();
 }
 
+const SHOES_OVER_BOTTOM_FOLDED = new Set(SHOES_OVER_BOTTOM.map(foldText));
+
+function lruGet(map, key) {
+  if (!map.has(key)) return undefined;
+  const val = map.get(key);
+  map.delete(key);
+  map.set(key, val);
+  return val;
+}
+
+function lruSet(map, key, val, maxSize) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, val);
+  while (map.size > maxSize) {
+    const oldestKey = map.keys().next().value;
+    map.delete(oldestKey);
+  }
+}
+
+async function fetchWithTimeout(url, timeoutMs = FETCH_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function resolveBodyKey(petName, manifestBodies = []) {
-  const rawName = String(petName || '').trim();
-  const exact = manifestBodies.find((n) => String(n).trim() === rawName);
+  const rawName = String(petName || '').replace(/\.png$/i, '').trim();
+  const cleanedBodies = manifestBodies.map((n) => String(n).replace(/\.png$/i, '').trim());
+
+  const exact = cleanedBodies.find((n) => n === rawName);
   if (exact) return exact;
 
   const target = foldText(rawName);
-  const folded = manifestBodies.find((n) => foldText(n) === target);
+  const folded = cleanedBodies.find((n) => foldText(n) === target);
   if (folded) return folded;
 
   return rawName;
@@ -66,7 +136,7 @@ async function getRemoteManifest(force = false) {
   }
 
   try {
-    const res = await fetch(`${MANIFEST_URL}?t=${Math.floor(now / 60000)}`);
+    const res = await fetchWithTimeout(`${MANIFEST_URL}?t=${Math.floor(now / 60000)}`);
     if (!res.ok) {
       console.warn(`[petRenderer] manifest ${res.status}: ${MANIFEST_URL}`);
       return manifestCache.data || {};
@@ -86,7 +156,9 @@ async function getRemoteManifest(force = false) {
 async function listSlotItems(slot, pet, manifest) {
   const data = manifest || (await getRemoteManifest());
   if (slot === 'body') {
-    const bodies = Array.isArray(data?.body) ? data.body : [];
+    const bodies = Array.isArray(data?.body)
+      ? data.body.map((name) => String(name).replace(/\.png$/i, '').trim()).filter(Boolean)
+      : [];
     const matched = resolveBodyKey(pet?.name, bodies);
     return matched ? [matched] : bodies;
   }
@@ -98,22 +170,15 @@ async function listSlotItems(slot, pet, manifest) {
 }
 
 function normalizeLayers(raw, bodyKey) {
-  const base = {
-    body: bodyKey,
-    outfit: null,
-    top: null,
-    bottom: null,
-    shoes: null,
-    face_acc: null,
-    head_acc: null,
-  };
-
-  if (!raw || typeof raw !== 'object') return base;
-
+  const src = raw && typeof raw === 'object' ? raw : {};
   return {
-    ...base,
-    ...raw,
     body: bodyKey,
+    outfit: src.outfit || null,
+    top: src.top || null,
+    bottom: src.bottom || null,
+    shoes: src.shoes || null,
+    face_acc: src.face_acc || null,
+    head_acc: src.head_acc || null,
   };
 }
 
@@ -129,76 +194,106 @@ function hasEquippedOutfit(layers) {
   );
 }
 
-function cacheSet(key, img) {
-  if (ramCache.has(key)) ramCache.delete(key);
-  ramCache.set(key, img);
-  if (ramCache.size > MAX_CACHE_IMAGES) {
-    const oldestKey = ramCache.keys().next().value;
-    ramCache.delete(oldestKey);
-  }
-}
-
-async function getCachedImage(slot, name) {
+async function getCachedAssetBuffer(slot, name) {
   if (!name || name === 'none') return null;
   const cleanName = String(name).replace(/\.png$/i, '').trim();
   if (!cleanName || cleanName.includes('/') || cleanName.includes('\\')) return null;
 
   const key = `${slot}/${cleanName}`;
-  if (ramCache.has(key)) {
-    const img = ramCache.get(key);
-    cacheSet(key, img);
-    return img;
+  const cached = lruGet(assetBufferCache, key);
+  if (cached) return cached;
+
+  // Gộp các request trùng nhau nếu nhiều người cùng tải 1 món đồ cùng lúc
+  if (inflightFetches.has(key)) {
+    return inflightFetches.get(key);
   }
 
   const url = `${ASSETS_BASE}/${slot}/${encodeURIComponent(`${cleanName}.png`)}`;
-  try {
-    const res = await fetch(url);
-    if (!res.ok) {
-      console.warn(`[petRenderer] image ${res.status}: ${url}`);
-      return null;
-    }
+  const fetchPromise = (async () => {
+    try {
+      const res = await fetchWithTimeout(url);
+      if (!res.ok) {
+        console.warn(`[petRenderer] image ${res.status}: ${url}`);
+        return null;
+      }
 
-    const arrayBuffer = await res.arrayBuffer();
-    const img = await loadImage(Buffer.from(arrayBuffer));
-    cacheSet(key, img);
-    return img;
+      const buf = Buffer.from(await res.arrayBuffer());
+      lruSet(assetBufferCache, key, buf, MAX_ASSET_BUFFER_CACHE);
+      return buf;
+    } catch (err) {
+      console.warn(`[petRenderer] load error (${url}):`, err?.message || err);
+      return null;
+    } finally {
+      inflightFetches.delete(key);
+    }
+  })();
+
+  inflightFetches.set(key, fetchPromise);
+  return fetchPromise;
+}
+
+async function getLoadedImage(slot, name) {
+  const buf = await getCachedAssetBuffer(slot, name);
+  if (!buf) return null;
+  try {
+    return await loadImage(buf);
   } catch (err) {
-    console.warn(`[petRenderer] load error (${url}):`, err?.message || err);
+    console.warn(`[petRenderer] decode error (${slot}/${name}):`, err?.message || err);
     return null;
   }
 }
 
 async function renderEquippedBuffer(layers) {
-  const shoeOverBottom = layers.shoes && SHOES_OVER_BOTTOM.has(layers.shoes);
-
-  const orderedLayers = [
-    ['body', layers.body],
-    ...(!shoeOverBottom ? [['shoes', layers.shoes]] : []),
-    ...(layers.outfit
-      ? [['outfit', layers.outfit]]
-      : [
-          ['bottom', layers.bottom],
-          ['top', layers.top],
-        ]),
-    ...(shoeOverBottom ? [['shoes', layers.shoes]] : []),
-    ['face_acc', layers.face_acc],
-    ['head_acc', layers.head_acc],
-  ].filter(([, name]) => Boolean(name && name !== 'none'));
-
-  // Tải song song các lớp chưa có trong cache để tránh vượt giới hạn 3 giây của Discord
-  const loadedImages = await Promise.all(
-    orderedLayers.map(([slot, name]) => getCachedImage(slot, name))
+  const safeLayers = layers && typeof layers === 'object' ? layers : {};
+  const shoeOverBottom = Boolean(
+    safeLayers.shoes && SHOES_OVER_BOTTOM_FOLDED.has(foldText(safeLayers.shoes))
   );
 
-  const canvas = createCanvas(CANVAS_W, CANVAS_H);
-  const ctx = canvas.getContext('2d');
-  ctx.imageSmoothingEnabled = false;
+  const orderedLayers = [
+    ['body', safeLayers.body],
+    ...(!shoeOverBottom ? [['shoes', safeLayers.shoes]] : []),
+    ...(safeLayers.outfit
+      ? [['outfit', safeLayers.outfit]]
+      : [
+          ['bottom', safeLayers.bottom],
+          ['top', safeLayers.top],
+        ]),
+    ...(shoeOverBottom ? [['shoes', safeLayers.shoes]] : []),
+    ['face_acc', safeLayers.face_acc],
+    ['head_acc', safeLayers.head_acc],
+  ].filter(([, name]) => Boolean(name && name !== 'none'));
 
-  for (const img of loadedImages) {
-    if (img) ctx.drawImage(img, 0, 0, CANVAS_W, CANVAS_H);
-  }
+  // Nếu bộ đồ này vừa được vẽ gần đây -> trả ảnh ngay lập tức (0ms, không tốn CPU)
+  const renderKey = orderedLayers.map(([slot, name]) => `${slot}:${name}`).join('|');
+  const cachedPng = lruGet(renderCache, renderKey);
+  if (cachedPng) return cachedPng;
 
-  return canvas.toBuffer('image/png');
+  return runWithRenderLimit(async () => {
+    const againCached = lruGet(renderCache, renderKey);
+    if (againCached) return againCached;
+
+    const loadedImages = await Promise.all(
+      orderedLayers.map(([slot, name]) => getLoadedImage(slot, name))
+    );
+
+    const canvas = createCanvas(CANVAS_W, CANVAS_H);
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    for (const img of loadedImages) {
+      if (img) ctx.drawImage(img, 0, 0, CANVAS_W, CANVAS_H);
+    }
+
+    // Dùng encode('png') bất đồng bộ để không làm đơ các lệnh khác của bot trong lúc nén ảnh
+    const pngBuffer =
+      typeof canvas.encode === 'function'
+        ? await canvas.encode('png')
+        : canvas.toBuffer('image/png');
+
+    lruSet(renderCache, renderKey, pngBuffer, MAX_RENDER_CACHE);
+    return pngBuffer;
+  });
 }
 
 module.exports = {
