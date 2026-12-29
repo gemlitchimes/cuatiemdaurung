@@ -46,6 +46,20 @@ const checkIsSameDayVN = (time1, time2) => {
   );
 };
 
+async function safeEditReply(interaction, payload, fallbackMessage) {
+  try {
+    return await interaction.editReply(payload);
+  } catch (err) {
+    if (err?.code === 50027 || err?.code === 10062) {
+      if (fallbackMessage && fallbackMessage.editable) {
+        return await fallbackMessage.edit(payload).catch(() => null);
+      }
+      return null;
+    }
+    throw err;
+  }
+}
+
 module.exports = {
   name: 'care',
   aliases: ['chamsoc', 'cs', 'henho', 'hh'],
@@ -82,8 +96,11 @@ module.exports = {
       components: [new ActionRowBuilder().addComponents(petMenu)],
     });
 
-    const collector = msg.createMessageComponentCollector({ time: 300000 });
-    let isProcessing = false;
+    const collector = msg.createMessageComponentCollector({
+      idle: 180000,
+      time: 900000,
+    });
+    const busyUsers = new Set();
 
     collector.on('collect', async (i) => {
       if (i.user.id !== userId) {
@@ -93,28 +110,37 @@ module.exports = {
         });
       }
 
-      if (isProcessing) {
+      if (busyUsers.has(userId)) {
         return i.reply({
           content: '⏳ Đợi anh yêu xử lý xong thao tác vừa rồi nhé!',
           ephemeral: true,
         });
       }
 
-      isProcessing = true;
+      busyUsers.add(userId);
       const now = Date.now();
 
       try {
+        await i.deferUpdate();
+      } catch (err) {
+        busyUsers.delete(userId);
+        if (err?.code === 10062 || err?.code === 40060) return;
+        console.error('[care] deferUpdate error:', err);
+        return;
+      }
+
+      try {
         if (i.isStringSelectMenu() && i.customId === 'select_pet_to_care') {
-          await i.deferUpdate();
           const currentPetId = parseInt(i.values[0], 10);
-          await i.editReply(await getDashboardPayload(currentPetId));
+          const payload = await getDashboardPayload(currentPetId);
+          await safeEditReply(i, payload, msg);
           return;
         }
 
         if (i.isButton() && i.customId.startsWith('btnBack_')) {
-          await i.deferUpdate();
           const currentPetId = parseInt(i.customId.split('_')[1], 10);
-          await i.editReply(await getDashboardPayload(currentPetId));
+          const payload = await getDashboardPayload(currentPetId);
+          await safeEditReply(i, payload, msg);
           return;
         }
 
@@ -124,7 +150,6 @@ module.exports = {
             i.customId.startsWith('btnQuest_') ||
             i.customId.startsWith('btnFeed_'))
         ) {
-          await i.deferUpdate();
           const [action, petIdStr] = i.customId.split('_');
           const currentPetId = parseInt(petIdStr, 10);
 
@@ -184,7 +209,7 @@ module.exports = {
               }
             }
 
-            await i.editReply(await getDashboardPayload(currentPetId));
+            await safeEditReply(i, await getDashboardPayload(currentPetId), msg);
             await i.followUp({
               content: `<:win:1582217645334466724> Em đã nhận được **20.000** <:strawberry:1577198966016049264> từ anh chồng **${petData.pets.name}**! *(Độ no và tâm trạng của anh yêu giảm đi đôi chút)*`,
               ephemeral: true,
@@ -261,20 +286,23 @@ module.exports = {
                 .setStyle(ButtonStyle.Secondary)
             );
 
-            await i.editReply({
-              content:
-                '<:che_tac:1582214650253021235> **Tiệm Ẩm Thực Ánh Trăng**\n<:strawberry:1577198966016049264> sẽ được trừ trực tiếp khi em chọn món cho chồng yêu:',
-              embeds: [],
-              files: [],
-              attachments: [],
-              components: [row, backRow],
-            });
+            await safeEditReply(
+              i,
+              {
+                content:
+                  '<:che_tac:1582214650253021235> **Tiệm Ẩm Thực Ánh Trăng**\n<:strawberry:1577198966016049264> sẽ được trừ trực tiếp khi em chọn món cho chồng yêu:',
+                embeds: [],
+                files: [],
+                attachments: [],
+                components: [row, backRow],
+              },
+              msg
+            );
             return;
           }
         }
 
         if (i.isStringSelectMenu() && i.customId === 'menu_feed_pet') {
-          await i.deferUpdate();
           const [, petIdStr, foodId] = i.values[0].split('_');
           const currentPetId = parseInt(petIdStr, 10);
           const food = FOOD_MENU.find((f) => f.id === foodId);
@@ -301,7 +329,6 @@ module.exports = {
             return;
           }
 
-          // Trừ tiền món ăn nguyên tử bằng try_spend_dau
           const { data: paidFood, error: spendErr } = await supabase.rpc('try_spend_dau', {
             p_user_id: userId,
             p_cost: food.price,
@@ -331,7 +358,6 @@ module.exports = {
             petData.happiness = Math.max(0, petData.happiness - 30);
             affectionDelta = -15;
 
-            // Chỉ trừ tối đa số Dâu còn lại để không bao giờ bị âm
             const { data: econ } = await supabase.from('economy').select('dau').eq('user_id', userId).single();
             const penalty = Math.min(5000, Math.max(0, Number(econ?.dau || 0)));
             if (penalty > 0) {
@@ -367,16 +393,17 @@ module.exports = {
             msgReply += `\n🎊 **Thăng cấp cảm tình!** Quan hệ với **${petData.pets.name}** đã tiến lên **Cấp ${affResult.newLevel.level} • ${affResult.newLevel.emoji} ${affResult.newLevel.title}**!`;
           }
 
-          await i.editReply(await getDashboardPayload(currentPetId));
+          await safeEditReply(i, await getDashboardPayload(currentPetId), msg);
           await i.followUp({ content: msgReply, ephemeral: true });
         }
       } catch (err) {
+        if (err?.code === 50027 || err?.code === 10062) return;
         console.error('[care] interaction error:', err);
         await i
           .followUp({ content: 'Có lỗi nhỏ xảy ra, em bấm lại nhé.', ephemeral: true })
           .catch(() => {});
       } finally {
-        isProcessing = false;
+        busyUsers.delete(userId);
       }
     });
 
