@@ -36,6 +36,20 @@ function parseNumericId(raw) {
     return /^\d+$/.test(str) ? Number(str) : str;
 }
 
+async function refundDau(userId, amount, fallbackBalance) {
+    const { data: latest } = await supabase
+        .from('economy')
+        .select('dau')
+        .eq('user_id', userId)
+        .single();
+
+    const newBalance = latest ? Number(latest.dau) + amount : fallbackBalance;
+    await supabase
+        .from('economy')
+        .update({ dau: newBalance })
+        .eq('user_id', userId);
+}
+
 module.exports = {
     name: 'interactionCreate',
     async execute(interaction) {
@@ -503,10 +517,7 @@ module.exports = {
 
                     if (insertErr || !insertedPet) {
                         console.error('[shop_pet_menu] insertErr:', insertErr);
-                        await supabase
-                            .from('economy')
-                            .update({ dau: balance })
-                            .eq('user_id', userId);
+                        await refundDau(userId, PET_PRICE, balance);
 
                         if (insertErr?.code === '23505') {
                             return interaction.editReply('<:trang:1582217096413319228> Em đã rước anh chồng này về góc riêng rồi! (Đã hoàn lại Dâu)');
@@ -576,15 +587,19 @@ module.exports = {
                     await interaction.deferReply({ ephemeral: true });
                     const charId = parseNumericId(interaction.values[0].replace('buy_char_', ''));
                     const userId = interaction.user.id;
-                    const guildId = interaction.guild.id;
 
-                    const { data: ownData } = await supabase
+                    // Kiểm tra đã sở hữu link chưa (bảng inventory chỉ có user_id và char_id)
+                    const { data: ownData, error: ownErr } = await supabase
                         .from('inventory')
-                        .select('id')
+                        .select('char_id')
                         .eq('user_id', userId)
                         .eq('char_id', charId)
-                        .eq('guild_id', guildId)
                         .maybeSingle();
+
+                    if (ownErr) {
+                        console.error('[shop_char_menu] ownErr:', ownErr);
+                        return interaction.editReply('🥀 Không kiểm tra được kho hiện tại, em thử lại nhé.');
+                    }
 
                     if (ownData) {
                         return interaction.editReply('<:trang:1582217096413319228> Em đã sở hữu link private này rồi, không cần tốn <:strawberry:1577198966016049264> đổi lại đâu!');
@@ -601,16 +616,17 @@ module.exports = {
                         return interaction.editReply('🥀 Túi gấm của em không có đủ **300.000** <:strawberry:1577198966016049264> để đổi link này rồi!');
                     }
 
-                    const { data: charData } = await supabase
+                    const { data: charData, error: charErr } = await supabase
                         .from('characters')
                         .select('*')
                         .eq('id', charId)
                         .single();
 
-                    if (!charData) {
+                    if (charErr || !charData) {
                         return interaction.editReply('🌫️ Nhân vật không tồn tại hoặc đã bị Người Gác Rừng thu hồi!');
                     }
 
+                    // 1. Trừ Dâu
                     const { data: deducted, error: deductErr } = await supabase
                         .from('economy')
                         .update({ dau: balance - CHAR_PRICE })
@@ -622,26 +638,40 @@ module.exports = {
                         return interaction.editReply('🥀 Trừ Dâu thất bại hoặc số dư vừa thay đổi, em thử lại nhé.');
                     }
 
+                    // 2. Lưu kho TRƯỚC khi gửi DM link
+                    const { error: invErr } = await supabase
+                        .from('inventory')
+                        .insert([{ user_id: userId, char_id: charId }]);
+
+                    if (invErr) {
+                        console.error('[shop_char_menu] invErr:', invErr);
+                        await refundDau(userId, CHAR_PRICE, balance);
+
+                        if (invErr.code === '23505') {
+                            return interaction.editReply('<:trang:1582217096413319228> Em đã sở hữu link private này rồi! (Dâu đã được hoàn lại vào túi gấm)');
+                        }
+                        return interaction.editReply('🥀 Lưu kho thất bại, Dâu đã được hoàn lại vào túi gấm.');
+                    }
+
+                    // 3. Lưu kho thành công mới gửi DM link
                     try {
                         await interaction.user.send(
                             `<:win:1582217645334466724> Cảm ơn em đã ghé thăm Cửa Hàng Ánh Trăng! Đây là link private của **${charData.name}**:\n${charData.link}`
                         );
 
-                        const { error: invErr } = await supabase
-                            .from('inventory')
-                            .insert([{ user_id: userId, char_id: charId, guild_id: guildId }]);
-
-                        if (invErr) {
-                            console.error('[shop_char_menu] invErr:', invErr);
-                            await supabase.from('economy').update({ dau: balance }).eq('user_id', userId);
-                            return interaction.editReply('🥀 Lưu kho thất bại, Dâu đã được hoàn lại vào túi gấm.');
-                        }
-
                         await interaction.editReply('<:win:1582217645334466724> Giao dịch thành công! Đã trừ **300.000** <:strawberry:1577198966016049264> từ túi gấm của em. Em hãy kiểm tra tin nhắn riêng (DM) để nhận link nhé!');
                     } catch (e) {
-                        await supabase.from('economy').update({ dau: balance }).eq('user_id', userId);
+                        console.error('[shop_char_menu] DM error:', e);
+                        // Gửi DM thất bại -> xóa dòng vừa lưu bằng khóa chính kép (user_id, char_id) và hoàn Dâu
+                        await supabase
+                            .from('inventory')
+                            .delete()
+                            .eq('user_id', userId)
+                            .eq('char_id', charId);
+                        await refundDau(userId, CHAR_PRICE, balance);
                         await interaction.editReply('🥀 Bot không thể gửi tin nhắn riêng cho em. Em vui lòng mở khóa nhận tin nhắn từ thành viên server rồi thử lại nhé. (Số <:strawberry:1577198966016049264> đã được hoàn lại vào túi gấm)');
                     }
+                    return;
                 }
             }
         } catch (err) {
