@@ -4,15 +4,37 @@ const {
     StringSelectMenuBuilder,
     StringSelectMenuOptionBuilder,
     ButtonBuilder,
-    ButtonStyle
+    ButtonStyle,
+    MessageFlags
 } = require('discord.js');
 const { CRAFT_IMAGES, MATERIALS, RECIPES } = require('../utils/gameItems');
 
+// Khóa toàn module theo userId để chống bấm đúp / mở 2 bảng mchetac cùng lúc
+const busyUsers = new Set();
+
+const EPHEMERAL_OPT = MessageFlags?.Ephemeral
+    ? { flags: MessageFlags.Ephemeral }
+    : { ephemeral: true };
+
 const buildProgressBar = (percent) => {
-    const clamped = Math.max(0, Math.min(100, percent));
+    const clamped = Math.max(0, Math.min(100, Number.isFinite(percent) ? percent : 0));
     const filled = Math.round(clamped / 10);
     return '💎'.repeat(filled) + '<:prg_2:1582079029178277908>'.repeat(10 - filled) + ` **${Math.floor(clamped)}%**`;
 };
+
+async function safeEditReply(interaction, payload, fallbackMessage) {
+    try {
+        return await interaction.editReply(payload);
+    } catch (err) {
+        if (err?.code === 50027 || err?.code === 10062) {
+            if (fallbackMessage && fallbackMessage.editable) {
+                return await fallbackMessage.edit(payload).catch(() => null);
+            }
+            return null;
+        }
+        throw err;
+    }
+}
 
 module.exports = {
     name: 'chetac',
@@ -23,38 +45,54 @@ module.exports = {
 
         const renderWorkshop = async () => {
             const now = Date.now();
-            let { data: workshop } = await supabase
+            let { data: workshop, error: fetchErr } = await supabase
                 .from('user_workshops')
                 .select('*')
                 .eq('user_id', ownerId)
                 .maybeSingle();
 
+            if (fetchErr) {
+                console.error('[chetac] Lỗi đọc user_workshops:', fetchErr);
+                return null;
+            }
+
             if (!workshop) {
-                const { data: created } = await supabase
+                const { data: created, error: createErr } = await supabase
                     .from('user_workshops')
-                    .insert([{ user_id: ownerId }])
+                    .upsert({ user_id: ownerId }, { onConflict: 'user_id' })
                     .select()
-                    .single();
+                    .maybeSingle();
+
+                if (createErr) {
+                    console.error('[chetac] Lỗi khởi tạo user_workshops:', createErr);
+                    return null;
+                }
                 workshop = created;
             }
 
             // TRẠNG THÁI 0: BÀN CHẾ TÁC TRỐNG -> HIỂN THỊ CÔNG THỨC & KIỂM TRA NGUYÊN LIỆU TRONG TÚI
             if (!workshop || !workshop.item_id || !RECIPES[workshop.item_id]) {
-                const { data: matRows } = await supabase
+                const { data: matRows, error: matErr } = await supabase
                     .from('user_items')
                     .select('item_id, quantity')
                     .eq('user_id', ownerId)
                     .like('item_id', 'mat_%');
 
-                const bagMap = {};
-                (matRows || []).forEach(r => { bagMap[r.item_id] = Number(r.quantity); });
+                if (matErr) {
+                    console.error('[chetac] Lỗi đọc nguyên liệu:', matErr);
+                    return null;
+                }
 
-                const recipeLines = Object.values(RECIPES).map(r => {
+                const bagMap = {};
+                (matRows || []).forEach(r => { bagMap[r.item_id] = Number(r.quantity || 0); });
+
+                const recipeList = Object.values(RECIPES);
+                const recipeLines = recipeList.map(r => {
                     const canCraft = r.ingredients.every(ing => (bagMap[ing.id] || 0) >= ing.qty);
                     const statusIcon = canCraft ? '✅' : '❌';
                     const ingText = r.ingredients
                         .map(ing => {
-                            const m = MATERIALS[ing.id];
+                            const m = MATERIALS[ing.id] || { emoji: '✨', name: ing.id };
                             const have = bagMap[ing.id] || 0;
                             return `${m.emoji} ${m.name} (**${have}/${ing.qty}**)`;
                         })
@@ -78,7 +116,7 @@ module.exports = {
                     .setCustomId('chetac_start')
                     .setPlaceholder('💎 Chọn trang sức muốn chế tác...')
                     .addOptions(
-                        Object.values(RECIPES).map(r => {
+                        recipeList.slice(0, 25).map(r => {
                             const canCraft = r.ingredients.every(ing => (bagMap[ing.id] || 0) >= ing.qty);
                             return new StringSelectMenuOptionBuilder()
                                 .setLabel(`${r.name} (${canCraft ? 'Đủ nguyên liệu' : 'Thiếu nguyên liệu'})`)
@@ -95,9 +133,9 @@ module.exports = {
             }
 
             const recipe = RECIPES[workshop.item_id];
-            const startedAt = Number(workshop.started_at);
-            const polishDueAt = Number(workshop.polish_due_at);
-            const finishAt = Number(workshop.finish_at);
+            const startedAt = Number(workshop.started_at || 0);
+            const polishDueAt = Number(workshop.polish_due_at || 0);
+            const finishAt = Number(workshop.finish_at || 0);
             const totalDuration = Math.max(1, finishAt - startedAt);
             const progress = ((now - startedAt) / totalDuration) * 100;
 
@@ -189,129 +227,294 @@ module.exports = {
         };
 
         const initialPayload = await renderWorkshop();
+        if (!initialPayload) {
+            return message.reply('🌫️ Xưởng chế tác đang trục trặc kết nối, em thử gõ lại `mchetac` sau giây lát nhé!');
+        }
+
         const msg = await message.reply(initialPayload);
         const collector = msg.createMessageComponentCollector({ time: 300000 });
 
         collector.on('collect', async i => {
             if (i.user.id !== ownerId) {
-                return i.reply({ content: '🥀 Đừng chạm vào bàn chế tác của nghệ nhân khác nhé!', ephemeral: true });
+                return i.reply({
+                    content: '🥀 Đừng chạm vào bàn chế tác của nghệ nhân khác nhé!',
+                    ...EPHEMERAL_OPT
+                }).catch(() => {});
             }
 
-            // 1. TRỪ NGUYÊN LIỆU & BẮT ĐẦU CHẾ TÁC
-            if (i.isStringSelectMenu() && i.customId === 'chetac_start') {
-                const recipe = RECIPES[i.values[0]];
-                if (!recipe) return;
+            if (busyUsers.has(ownerId)) {
+                return i.reply({
+                    content: '⏳ Đợi lò chế tác xử lý xong thao tác vừa rồi nhé!',
+                    ...EPHEMERAL_OPT
+                }).catch(() => {});
+            }
 
-                const { data: current } = await supabase
-                    .from('user_workshops')
-                    .select('item_id')
-                    .eq('user_id', ownerId)
-                    .maybeSingle();
+            busyUsers.add(ownerId);
 
-                if (current && current.item_id) {
-                    return i.reply({ content: '<:nung:1582214940440264754> Bàn chế tác của em đang bận chế tác món khác rồi!', ephemeral: true });
-                }
+            try {
+                await i.deferUpdate();
+            } catch (err) {
+                busyUsers.delete(ownerId);
+                if (err?.code === 10062 || err?.code === 40060) return;
+                console.error('[chetac] deferUpdate error:', err);
+                return;
+            }
 
-                const payloadItems = recipe.ingredients.map(ing => ({ item_id: ing.id, qty: ing.qty }));
-                const { data: consumed } = await supabase.rpc('consume_items', {
-                    p_user_id: ownerId,
-                    p_items: payloadItems
-                });
+            try {
+                // 1. TRỪ NGUYÊN LIỆU & BẮT ĐẦU CHẾ TÁC
+                if (i.isStringSelectMenu() && i.customId === 'chetac_start') {
+                    const recipe = RECIPES[i.values[0]];
+                    if (!recipe) return;
 
-                if (!consumed) {
-                    const needList = recipe.ingredients
-                        .map(ing => `${MATERIALS[ing.id].emoji} **${ing.qty}x ${MATERIALS[ing.id].name}**`)
-                        .join(', ');
-                    return i.reply({
-                        content: `🥀 Em chưa đủ nguyên liệu để chế tác **${recipe.name}**!\nCần có: ${needList}\n*(Ghé \`mstore\` để mua thêm nguyên liệu nhé)*`,
-                        ephemeral: true
+                    const { data: current, error: currErr } = await supabase
+                        .from('user_workshops')
+                        .select('item_id')
+                        .eq('user_id', ownerId)
+                        .maybeSingle();
+
+                    if (currErr) {
+                        console.error('[chetac] Lỗi kiểm tra bàn chế tác:', currErr);
+                        await i.followUp({ content: '🌫️ Lỗi kết nối dữ liệu, em thử lại nhé!', ...EPHEMERAL_OPT });
+                        return;
+                    }
+
+                    if (current && current.item_id) {
+                        const updated = await renderWorkshop();
+                        if (updated) await safeEditReply(i, updated, msg);
+                        await i.followUp({
+                            content: '<:nung:1582214940440264754> Bàn chế tác của em đang bận chế tác món khác rồi!',
+                            ...EPHEMERAL_OPT
+                        });
+                        return;
+                    }
+
+                    const payloadItems = recipe.ingredients.map(ing => ({ item_id: ing.id, qty: ing.qty }));
+                    const { data: consumed, error: consumeErr } = await supabase.rpc('consume_items', {
+                        p_user_id: ownerId,
+                        p_items: payloadItems
                     });
+
+                    if (consumeErr) {
+                        console.error('[chetac] Lỗi consume_items:', consumeErr);
+                        await i.followUp({ content: '🌫️ Không thể trừ nguyên liệu lúc này, em thử lại sau nhé!', ...EPHEMERAL_OPT });
+                        return;
+                    }
+
+                    if (!consumed) {
+                        const needList = recipe.ingredients
+                            .map(ing => {
+                                const m = MATERIALS[ing.id] || { emoji: '✨', name: ing.id };
+                                return `${m.emoji} **${ing.qty}x ${m.name}**`;
+                            })
+                            .join(', ');
+                        await i.followUp({
+                            content: `🥀 Em chưa đủ nguyên liệu để chế tác **${recipe.name}**!\nCần có: ${needList}\n*(Ghé \`mstore\` để mua thêm nguyên liệu nhé)*`,
+                            ...EPHEMERAL_OPT
+                        });
+                        return;
+                    }
+
+                    const now = Date.now();
+                    const totalMs = recipe.hours * 60 * 60 * 1000;
+                    const polishDueAt = now + Math.floor(totalMs * 0.45);
+                    const finishAt = now + totalMs;
+
+                    const { error: upsertErr } = await supabase
+                        .from('user_workshops')
+                        .upsert(
+                            {
+                                user_id: ownerId,
+                                item_id: recipe.id,
+                                started_at: now,
+                                polish_due_at: polishDueAt,
+                                finish_at: finishAt,
+                                is_polished: false
+                            },
+                            { onConflict: 'user_id' }
+                        );
+
+                    if (upsertErr) {
+                        console.error('[chetac] Lỗi lưu bàn chế tác, đang hoàn nguyên liệu:', upsertErr);
+                        // Hoàn lại nguyên liệu nếu ghi bàn chế tác thất bại
+                        for (const ing of recipe.ingredients) {
+                            await supabase.rpc('add_item', {
+                                p_user_id: ownerId,
+                                p_item_id: ing.id,
+                                p_qty: ing.qty
+                            });
+                        }
+                        await i.followUp({
+                            content: '🌫️ Lò chế tác gặp sự cố, nguyên liệu đã được hoàn về túi. Em thử lại nhé!',
+                            ...EPHEMERAL_OPT
+                        });
+                        return;
+                    }
+
+                    const updated = await renderWorkshop();
+                    if (updated) await safeEditReply(i, updated, msg);
+                    await i.followUp({
+                        content: `<:win:1582217645334466724> Đã đưa nguyên liệu vào lò chế tác **${recipe.name}**! Nhớ quay lại mài giũa vào <t:${Math.floor(polishDueAt / 1000)}:R> nhé.`,
+                        ...EPHEMERAL_OPT
+                    });
+                    return;
                 }
 
-                const now = Date.now();
-                const totalMs = recipe.hours * 60 * 60 * 1000;
-                const polishDueAt = now + Math.floor(totalMs * 0.45);
-                const finishAt = now + totalMs;
+                // 2. MÀI GIŨA TINH XẢO
+                if (i.isButton() && i.customId === 'chetac_polish') {
+                    const now = Date.now();
+                    const { data: workshop, error: fetchErr } = await supabase
+                        .from('user_workshops')
+                        .select('*')
+                        .eq('user_id', ownerId)
+                        .maybeSingle();
 
-                await supabase.from('user_workshops').upsert({
-                    user_id: ownerId,
-                    item_id: recipe.id,
-                    started_at: now,
-                    polish_due_at: polishDueAt,
-                    finish_at: finishAt,
-                    is_polished: false
-                });
+                    if (fetchErr || !workshop || !workshop.item_id) {
+                        await i.followUp({ content: '🥀 Hiện không có phôi đá nào trên bàn để mài giũa!', ...EPHEMERAL_OPT });
+                        return;
+                    }
 
-                const updated = await renderWorkshop();
-                await i.update(updated);
-                return i.followUp({
-                    content: `<:win:1582217645334466724> Đã đưa nguyên liệu vào lò chế tác **${recipe.name}**! Nhớ quay lại mài giũa vào <t:${Math.floor(polishDueAt / 1000)}:R> nhé.`,
-                    ephemeral: true
-                });
-            }
+                    if (workshop.is_polished) {
+                        const updated = await renderWorkshop();
+                        if (updated) await safeEditReply(i, updated, msg);
+                        await i.followUp({ content: '✨ Món này đã được mài giũa rồi nhé!', ...EPHEMERAL_OPT });
+                        return;
+                    }
 
-            // 2. MÀI GIŨA TINH XẢO
-            if (i.isButton() && i.customId === 'chetac_polish') {
-                await supabase.from('user_workshops').update({ is_polished: true }).eq('user_id', ownerId);
-                const updated = await renderWorkshop();
-                await i.update(updated);
-                return i.followUp({ content: '<:win:1582217645334466724> Đường cắt pha lê đã tỏa sáng rực rỡ! Thành phẩm sẽ đạt phẩm chất **Hoàn Mỹ**.', ephemeral: true });
-            }
+                    if (now < Number(workshop.polish_due_at || 0)) {
+                        await i.followUp({ content: '⏳ Phôi đá vẫn còn nóng, chưa đến lúc mài giũa đâu!', ...EPHEMERAL_OPT });
+                        return;
+                    }
 
-            // 3. CẤT THÀNH PHẨM VÀO TÚI ĐỒ (minv)
-            if (i.isButton() && i.customId === 'chetac_claim') {
-                const now = Date.now();
-                const { data: workshop } = await supabase
-                    .from('user_workshops')
-                    .select('*')
-                    .eq('user_id', ownerId)
-                    .maybeSingle();
+                    if (now >= Number(workshop.finish_at || 0)) {
+                        const updated = await renderWorkshop();
+                        if (updated) await safeEditReply(i, updated, msg);
+                        await i.followUp({ content: '⏳ Trang sức đã hoàn thiện rồi nên không thể mài giũa thêm nữa!', ...EPHEMERAL_OPT });
+                        return;
+                    }
 
-                if (!workshop || !workshop.item_id || now < Number(workshop.finish_at)) {
-                    return i.reply({ content: '⏳ Trang sức vẫn chưa chế tác xong!', ephemeral: true });
+                    const { error: polishErr } = await supabase
+                        .from('user_workshops')
+                        .update({ is_polished: true })
+                        .eq('user_id', ownerId)
+                        .eq('item_id', workshop.item_id);
+
+                    if (polishErr) {
+                        console.error('[chetac] Lỗi mài giũa:', polishErr);
+                        await i.followUp({ content: '🌫️ Lỗi lưu trạng thái mài giũa, em bấm lại nhé!', ...EPHEMERAL_OPT });
+                        return;
+                    }
+
+                    const updated = await renderWorkshop();
+                    if (updated) await safeEditReply(i, updated, msg);
+                    await i.followUp({
+                        content: '<:win:1582217645334466724> Đường cắt pha lê đã tỏa sáng rực rỡ! Thành phẩm sẽ đạt phẩm chất **Hoàn Mỹ**.',
+                        ...EPHEMERAL_OPT
+                    });
+                    return;
                 }
 
-                const recipe = RECIPES[workshop.item_id];
-                const craftedItemId = workshop.is_polished ? `${recipe.id}_perfect` : `${recipe.id}_normal`;
-                const gradeLabel = workshop.is_polished ? '[Hoàn Mỹ]' : '[Tiêu Chuẩn]';
+                // 3. CẤT THÀNH PHẨM VÀO TÚI ĐỒ (minv)
+                if (i.isButton() && i.customId === 'chetac_claim') {
+                    const now = Date.now();
+                    const { data: workshop, error: fetchErr } = await supabase
+                        .from('user_workshops')
+                        .select('*')
+                        .eq('user_id', ownerId)
+                        .maybeSingle();
 
-                const { data: cleared } = await supabase
-                    .from('user_workshops')
-                    .update({
-                        item_id: null,
-                        started_at: null,
-                        polish_due_at: null,
-                        finish_at: null,
-                        is_polished: false
-                    })
-                    .eq('user_id', ownerId)
-                    .eq('item_id', workshop.item_id)
-                    .select()
-                    .maybeSingle();
+                    if (fetchErr) {
+                        console.error('[chetac] Lỗi đọc workshop khi claim:', fetchErr);
+                        await i.followUp({ content: '🌫️ Lỗi kết nối, em bấm nhận lại nhé!', ...EPHEMERAL_OPT });
+                        return;
+                    }
 
-                if (!cleared) {
-                    return i.reply({ content: '🥀 Món trang sức này đã được nhận rồi!', ephemeral: true });
+                    if (!workshop || !workshop.item_id || now < Number(workshop.finish_at || 0)) {
+                        await i.followUp({ content: '⏳ Trang sức vẫn chưa chế tác xong!', ...EPHEMERAL_OPT });
+                        return;
+                    }
+
+                    const recipe = RECIPES[workshop.item_id];
+                    if (!recipe) {
+                        await i.followUp({ content: '🌫️ Không tìm thấy thông tin bản vẽ của món này!', ...EPHEMERAL_OPT });
+                        return;
+                    }
+
+                    const craftedItemId = workshop.is_polished ? `${recipe.id}_perfect` : `${recipe.id}_normal`;
+                    const gradeLabel = workshop.is_polished ? '[Hoàn Mỹ]' : '[Tiêu Chuẩn]';
+
+                    const { data: cleared, error: clearErr } = await supabase
+                        .from('user_workshops')
+                        .update({
+                            item_id: null,
+                            started_at: null,
+                            polish_due_at: null,
+                            finish_at: null,
+                            is_polished: false
+                        })
+                        .eq('user_id', ownerId)
+                        .eq('item_id', workshop.item_id)
+                        .select()
+                        .maybeSingle();
+
+                    if (clearErr || !cleared) {
+                        const updated = await renderWorkshop();
+                        if (updated) await safeEditReply(i, updated, msg);
+                        await i.followUp({ content: '🥀 Món trang sức này đã được nhận rồi!', ...EPHEMERAL_OPT });
+                        return;
+                    }
+
+                    const { error: addErr } = await supabase.rpc('add_item', {
+                        p_user_id: ownerId,
+                        p_item_id: craftedItemId,
+                        p_qty: 1
+                    });
+
+                    if (addErr) {
+                        console.error('[chetac] Lỗi add_item khi claim, đang khôi phục bàn chế tác:', addErr);
+                        // Khôi phục lại bàn chế tác để không mất trang sức
+                        await supabase
+                            .from('user_workshops')
+                            .update({
+                                item_id: workshop.item_id,
+                                started_at: workshop.started_at,
+                                polish_due_at: workshop.polish_due_at,
+                                finish_at: workshop.finish_at,
+                                is_polished: workshop.is_polished
+                            })
+                            .eq('user_id', ownerId);
+
+                        await i.followUp({
+                            content: '🌫️ Không thể cất thành phẩm vào túi lúc này, em bấm nhận lại nhé!',
+                            ...EPHEMERAL_OPT
+                        });
+                        return;
+                    }
+
+                    const updated = await renderWorkshop();
+                    if (updated) await safeEditReply(i, updated, msg);
+                    await i.followUp({
+                        content: `<:tui:1582216119060533319> Đã cất **${recipe.emoji} ${recipe.name} ${gradeLabel}** vào túi đồ! Em gõ lệnh \`minv\` để xem, bán đổi Dâu hoặc đem tặng anh chồng nhé.`,
+                        ...EPHEMERAL_OPT
+                    });
+                    return;
                 }
 
-                await supabase.rpc('add_item', {
-                    p_user_id: ownerId,
-                    p_item_id: craftedItemId,
-                    p_qty: 1
-                });
-
-                const updated = await renderWorkshop();
-                await i.update(updated);
-                return i.followUp({
-                    content: `<:tui:1582216119060533319> Đã cất **${recipe.emoji} ${recipe.name} ${gradeLabel}** vào túi đồ! Em gõ lệnh \`minv\` để xem, bán đổi Dâu hoặc đem tặng anh chồng nhé.`,
-                    ephemeral: true
-                });
+                // 4. LÀM MỚI
+                if (i.isButton() && i.customId === 'chetac_refresh') {
+                    const updated = await renderWorkshop();
+                    if (updated) await safeEditReply(i, updated, msg);
+                }
+            } catch (err) {
+                if (err?.code === 50027 || err?.code === 10062) return;
+                console.error('[chetac] interaction error:', err);
+                await i.followUp({ content: '🌫️ Có lỗi nhỏ xảy ra, em bấm lại nhé!', ...EPHEMERAL_OPT }).catch(() => {});
+            } finally {
+                busyUsers.delete(ownerId);
             }
+        });
 
-            // 4. LÀM MỚI
-            if (i.isButton() && i.customId === 'chetac_refresh') {
-                const updated = await renderWorkshop();
-                return i.update(updated);
-            }
+        collector.on('end', async () => {
+            await msg.edit({ components: [] }).catch(() => {});
         });
     }
 };

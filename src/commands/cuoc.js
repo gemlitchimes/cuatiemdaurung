@@ -9,7 +9,6 @@ function parseUnlockUnix(cdInfo, cooldownSeconds) {
     const rawUnix = cdInfo?.unlock_unix ?? cdInfo?.next_unlock_unix ?? cdInfo?.retry_at_unix;
     if (rawUnix !== undefined && rawUnix !== null && Number.isFinite(Number(rawUnix))) {
         const num = Number(rawUnix);
-        // Phòng trường hợp DB trả về mili-giây (13 chữ số) thay vì giây (10 chữ số)
         return num > 1e12 ? Math.floor(num / 1000) : Math.floor(num);
     }
 
@@ -22,7 +21,6 @@ function parseUnlockUnix(cdInfo, cooldownSeconds) {
     if (rawTime) {
         const ms = new Date(rawTime).getTime();
         if (Number.isFinite(ms)) {
-            // Nếu là prev_last_cuoc / last_cuoc thì cộng thêm COOLDOWN_SECONDS
             const isPastTime = !cdInfo?.unlock_at && !cdInfo?.next_cuoc_at;
             return Math.floor((isPastTime ? ms + cooldownSeconds * 1000 : ms) / 1000);
         }
@@ -42,10 +40,17 @@ module.exports = {
             return message.reply('⏳ Hộp nhạc định mệnh của bạn đang xoay rồi, hãy đợi lượt hiện tại kết thúc nhé!');
         }
 
-        const rawAmount = args[0] ? args[0].replace(/,/g, '').trim() : '';
-        const betAmount = Number(rawAmount);
+        // Hỗ trợ cả 500000, 500,000 và 500.000; tránh hiểu nhầm 500.000 thành 500
+        const rawAmount = (args[0] || '').trim();
+        let cleanedAmount = null;
+        if (/^\d+$/.test(rawAmount)) {
+            cleanedAmount = rawAmount;
+        } else if (/^\d{1,3}([.,]\d{3})+$/.test(rawAmount)) {
+            cleanedAmount = rawAmount.replace(/[.,]/g, '');
+        }
 
-        if (!Number.isInteger(betAmount) || betAmount <= 0) {
+        const betAmount = cleanedAmount ? Number(cleanedAmount) : NaN;
+        if (!Number.isSafeInteger(betAmount) || betAmount <= 0) {
             return message.reply('<:trang:1582217096413319228> Vui lòng nhập số lượng <:strawberry:1577198966016049264> hợp lệ để thử vận may! VD: `mcuoc 10000`');
         }
 
@@ -57,9 +62,8 @@ module.exports = {
         // Khóa ngay lập tức trước khi gọi async DB để chống spam 2 lệnh trong tích tắc
         activeCuoc.add(userId);
 
-        // Hàm hoàn tác cooldown nếu trừ tiền thất bại hoặc ván cược lỗi giữa chừng
         const rollbackCooldown = async (prevTime) => {
-            if (prevTime === undefined) return; // Không ghi đè nếu RPC không trả về prev_last_cuoc
+            if (prevTime === undefined) return;
             try {
                 await supabase
                     .from('economy')
@@ -70,6 +74,7 @@ module.exports = {
 
         let prevLastCuoc = undefined;
         let hasSpent = false;
+        let isSettled = false;
 
         try {
             // 1. Kiểm tra & đặt cooldown 5 phút trên Supabase
@@ -83,14 +88,17 @@ module.exports = {
             }
 
             const cdInfo = Array.isArray(cdRows) ? cdRows[0] : cdRows;
-            if (cdInfo && Object.prototype.hasOwnProperty.call(cdInfo, 'prev_last_cuoc')) {
+            if (!cdInfo) {
+                return message.reply('❌ Không đọc được trạng thái thời gian hồi từ Supabase, vui lòng thử lại!');
+            }
+
+            if (Object.prototype.hasOwnProperty.call(cdInfo, 'prev_last_cuoc')) {
                 prevLastCuoc = cdInfo.prev_last_cuoc ?? null;
             }
 
-            if (cdInfo && !cdInfo.allowed) {
+            if (!cdInfo.allowed) {
                 const unlockUnix = parseUnlockUnix(cdInfo, COOLDOWN_SECONDS);
                 if (!unlockUnix) {
-                    // Log ra để kiểm tra chính xác tên key mà Supabase trả về
                     console.warn('⚠️ check_and_set_cuoc_cooldown trả về thiếu timestamp:', cdInfo);
                     return message.reply('⏳ Hộp nhạc định mệnh cần thời gian lên dây cót! Bạn vui lòng thử lại sau ít phút nhé.');
                 }
@@ -128,22 +136,27 @@ module.exports = {
             let desc = '';
 
             if (isWin) {
-                // Hoàn vốn + tiền lãi (= betAmount * 2) trực tiếp trên số dư mới nhất của DB
                 const { data: newBalance, error: winError } = await supabase.rpc('update_dau', {
                     p_user_id: userId,
                     p_amount: betAmount * 2
                 });
 
                 if (winError) {
-                    return gambleMsg.edit(`❌ Lỗi cộng thưởng Supabase: \`${winError.message}\``);
+                    console.error(`[cuoc] Lỗi cộng thưởng cho user ${userId} (bet=${betAmount}):`, winError);
+                    isSettled = true;
+                    return gambleMsg
+                        .edit(`❌ Lỗi cộng thưởng Supabase: \`${winError.message}\` (Vui lòng báo Người Gác Rừng kiểm tra!)`)
+                        .catch(() => {});
                 }
 
+                isSettled = true;
                 finalBalance = Number(newBalance ?? 0);
                 embedColor = '#57F287';
                 title = '<:win:1582217645334466724> Ánh trăng mỉm cười!';
                 desc = `tuyệt vời! Vận may rừng đêm đứng về phía bạn, mang về trọn vẹn **${betAmount.toLocaleString('en-US')}** <:strawberry:1577198966016049264> lấp lánh!`;
             } else {
-                // Tiền cược đã được trừ ở đầu ván, chỉ đọc lại số dư mới nhất để hiển thị
+                // Đánh dấu đã chốt kết quả thua trước khi gọi query phụ/edit tin nhắn để tránh hoàn tiền nhầm
+                isSettled = true;
                 const { data: latestRow } = await supabase
                     .from('economy')
                     .select('dau')
@@ -162,18 +175,28 @@ module.exports = {
                 .setDescription(`${message.author}, ${desc}`)
                 .setFooter({ text: `Túi gấm hiện tại: ${finalBalance.toLocaleString('en-US')} Dâu` });
 
-            await gambleMsg.edit({ content: '<:win:1582217645334466724> Định mệnh đã gọi tên!', embeds: [resultEmbed] });
+            const resultPayload = {
+                content: '<:win:1582217645334466724> Định mệnh đã gọi tên!',
+                embeds: [resultEmbed]
+            };
+
+            // Nếu tin nhắn chờ bị xóa giữa chừng, gửi tin mới thay vì nhảy vào catch hoàn tiền
+            try {
+                await gambleMsg.edit(resultPayload);
+            } catch {
+                await message.channel.send(resultPayload).catch(() => {});
+            }
         } catch (err) {
-            // Chỉ hoàn lại tiền nếu thực sự đã trừ tiền thành công ở bước 2
-            if (hasSpent) {
+            // Chỉ hoàn lại tiền nếu thực sự đã trừ tiền NHƯNG ván cược bị lỗi trước khi chốt kết quả
+            if (hasSpent && !isSettled) {
                 try {
                     await supabase.rpc('update_dau', {
                         p_user_id: userId,
                         p_amount: betAmount
                     });
                 } catch {}
+                await rollbackCooldown(prevLastCuoc);
             }
-            await rollbackCooldown(prevLastCuoc);
             console.error('❌ Lỗi lệnh mcuoc:', err);
         } finally {
             activeCuoc.delete(userId);

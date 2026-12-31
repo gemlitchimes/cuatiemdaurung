@@ -1,7 +1,8 @@
 const { EmbedBuilder } = require('discord.js');
 const { DROP_POOL, pickWeightedDrop } = require('../utils/gameItems');
 
-// Tạo một bộ nhớ tạm để đếm ngược thời gian chờ
+// Bộ nhớ tạm để đếm ngược thời gian chờ (3 phút)
+const COOLDOWN_MS = 180000;
 const cooldowns = new Map();
 
 module.exports = {
@@ -11,12 +12,20 @@ module.exports = {
     async execute(message, args, db, userData, supabase) {
         const userId = message.author.id;
         const userMention = `${message.author}`;
+        const now = Date.now();
+
+        // Dọn nhẹ các cooldown đã hết hạn để tránh phình RAM khi chạy lâu
+        if (cooldowns.size > 500) {
+            for (const [id, timestamp] of cooldowns) {
+                if (now - timestamp >= COOLDOWN_MS) cooldowns.delete(id);
+            }
+        }
 
         // Xử lý Cooldown (3 phút = 180.000 ms)
         if (cooldowns.has(userId)) {
-            const expirationTime = cooldowns.get(userId) + 180000;
-            if (Date.now() < expirationTime) {
-                const timeLeft = Math.ceil((expirationTime - Date.now()) / 1000);
+            const expirationTime = cooldowns.get(userId) + COOLDOWN_MS;
+            if (now < expirationTime) {
+                const timeLeft = Math.max(1, Math.ceil((expirationTime - now) / 1000));
                 const mins = Math.floor(timeLeft / 60);
                 const secs = timeLeft % 60;
 
@@ -25,8 +34,8 @@ module.exports = {
             }
         }
 
-        // Cài đặt lại Cooldown
-        cooldowns.set(userId, Date.now());
+        // Cài đặt lại Cooldown ngay trước khi gọi DB để chặn spam
+        cooldowns.set(userId, now);
 
         // Danh sách 18 kịch bản (6 Thành công, 6 Hòa, 6 Thất bại)
         const successMsgs = [
@@ -102,10 +111,11 @@ module.exports = {
 
         if (rpcError) {
             cooldowns.delete(userId);
+            console.error('[anxin] Lỗi RPC update_dau:', rpcError);
             return message.reply(`Lỗi ghi Supabase: \`${rpcError.message}\``);
         }
 
-        // Nhặt được Hạt Giống hoặc Nguyên Liệu theo tỷ lệ nghịch với giá tiền (weight = 1 / cost)
+        // Nhặt được Hạt Giống hoặc Nguyên Liệu theo tỷ lệ nghịch với giá tiền
         if (Math.random() < 0.05 && DROP_POOL && DROP_POOL.length > 0) {
             const dropped = typeof pickWeightedDrop === 'function'
                 ? pickWeightedDrop(DROP_POOL, 1)
@@ -118,7 +128,9 @@ module.exports = {
                     p_qty: 1
                 });
 
-                if (!itemError) {
+                if (itemError) {
+                    console.error('[anxin] Lỗi RPC add_item:', itemError);
+                } else {
                     description += `\n\n<:win:1582217645334466724> **KỲ NGỘ HIẾM CÓ!** Giữa tán lá phát sáng, ${userMention} tình cờ nhặt được **1x ${dropped.emoji} ${dropped.name}** *(${dropped.type})*! *(Đã cất vào **minv**)*`;
                 }
             }
@@ -126,7 +138,6 @@ module.exports = {
 
         const currentDau = Number(newBalance ?? 0);
 
-        // Gửi Embed phản hồi
         const embed = new EmbedBuilder()
             .setColor(embedColor)
             .setTitle(title)

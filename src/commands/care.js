@@ -6,6 +6,7 @@ const {
   StringSelectMenuOptionBuilder,
   ButtonBuilder,
   ButtonStyle,
+  MessageFlags,
 } = require('discord.js');
 const { getAffectionInfo, updatePetAffection } = require('../utils/affection');
 const {
@@ -15,6 +16,14 @@ const {
   hasEquippedOutfit,
   renderEquippedBuffer,
 } = require('../utils/petRenderer');
+
+// Dùng chung toàn module để chặn mở 2 bảng mcare rồi bấm Nhận Quà / Cho Ăn cùng lúc
+const busyUsers = new Set();
+
+// Tương thích cả discord.js mới (MessageFlags.Ephemeral) lẫn cũ (ephemeral: true)
+const EPHEMERAL_OPT = MessageFlags?.Ephemeral
+  ? { flags: MessageFlags.Ephemeral }
+  : { ephemeral: true };
 
 const FOOD_MENU = [
   { id: '1', name: 'Trà Sữa', emoji: '🧋', price: 3000 },
@@ -68,11 +77,16 @@ module.exports = {
     const userId = message.author.id;
     const TWELVE_HOURS = 12 * 60 * 60 * 1000;
 
-    const { data: myPetsChecked } = await supabase
+    const { data: myPetsChecked, error: fetchPetsErr } = await supabase
       .from('user_pets')
       .select('*, pets(name, image_url, likes, hates)')
       .eq('user_id', userId)
       .order('id', { ascending: true });
+
+    if (fetchPetsErr) {
+      console.error('[care] Lỗi đọc user_pets:', fetchPetsErr);
+      return message.reply('🌫️ Khu rừng đêm đang trục trặc kết nối, em thử gọi lại lệnh `mcare` sau giây lát nhé!');
+    }
 
     if (!myPetsChecked || myPetsChecked.length === 0) {
       return message.reply(
@@ -80,7 +94,12 @@ module.exports = {
       );
     }
 
-    const petOptions = myPetsChecked.slice(0, 25).map((p) =>
+    const validPets = myPetsChecked.filter((p) => p.pets);
+    if (validPets.length === 0) {
+      return message.reply('🌫️ Dữ liệu anh chồng đang lỗi, em báo Người Gác Rừng kiểm tra giúp nhé!');
+    }
+
+    const petOptions = validPets.slice(0, 25).map((p) =>
       new StringSelectMenuOptionBuilder()
         .setLabel(p.pets.name)
         .setValue(p.id.toString())
@@ -100,21 +119,24 @@ module.exports = {
       idle: 180000,
       time: 900000,
     });
-    const busyUsers = new Set();
 
     collector.on('collect', async (i) => {
       if (i.user.id !== userId) {
-        return i.reply({
-          content: '🥀 Đừng lén ghé thăm anh chồng của người khác chứ!',
-          ephemeral: true,
-        });
+        return i
+          .reply({
+            content: '🥀 Đừng lén ghé thăm anh chồng của người khác chứ!',
+            ...EPHEMERAL_OPT,
+          })
+          .catch(() => {});
       }
 
       if (busyUsers.has(userId)) {
-        return i.reply({
-          content: '⏳ Đợi anh yêu xử lý xong thao tác vừa rồi nhé!',
-          ephemeral: true,
-        });
+        return i
+          .reply({
+            content: '⏳ Đợi anh yêu xử lý xong thao tác vừa rồi nhé!',
+            ...EPHEMERAL_OPT,
+          })
+          .catch(() => {});
       }
 
       busyUsers.add(userId);
@@ -133,6 +155,10 @@ module.exports = {
         if (i.isStringSelectMenu() && i.customId === 'select_pet_to_care') {
           const currentPetId = parseInt(i.values[0], 10);
           const payload = await getDashboardPayload(currentPetId);
+          if (!payload) {
+            await i.followUp({ content: '🥀 Không tìm thấy anh chồng này nữa rồi!', ...EPHEMERAL_OPT });
+            return;
+          }
           await safeEditReply(i, payload, msg);
           return;
         }
@@ -140,6 +166,10 @@ module.exports = {
         if (i.isButton() && i.customId.startsWith('btnBack_')) {
           const currentPetId = parseInt(i.customId.split('_')[1], 10);
           const payload = await getDashboardPayload(currentPetId);
+          if (!payload) {
+            await i.followUp({ content: '🥀 Không tìm thấy anh chồng này nữa rồi!', ...EPHEMERAL_OPT });
+            return;
+          }
           await safeEditReply(i, payload, msg);
           return;
         }
@@ -153,20 +183,26 @@ module.exports = {
           const [action, petIdStr] = i.customId.split('_');
           const currentPetId = parseInt(petIdStr, 10);
 
-          const { data: petData } = await supabase
+          const { data: petData, error: petFetchErr } = await supabase
             .from('user_pets')
             .select('*, pets(*)')
             .eq('id', currentPetId)
             .eq('user_id', userId)
-            .single();
+            .maybeSingle();
 
-          if (!petData) return;
+          if (petFetchErr || !petData || !petData.pets) {
+            await i.followUp({
+              content: '🥀 Không tìm thấy dữ liệu của anh chồng này, em mở lại `mcare` nhé!',
+              ...EPHEMERAL_OPT,
+            });
+            return;
+          }
 
           if (action === 'btnHarvest') {
-            if (now - Number(petData.last_harvest) < TWELVE_HOURS && Number(petData.last_harvest) !== 0) {
+            if (now - Number(petData.last_harvest || 0) < TWELVE_HOURS && Number(petData.last_harvest || 0) !== 0) {
               await i.followUp({
                 content: '⏳ Anh yêu vẫn đang miệt mài gom góp dưới ánh trăng! Em quay lại sau 12 tiếng nhé.',
-                ephemeral: true,
+                ...EPHEMERAL_OPT,
               });
               return;
             }
@@ -174,7 +210,7 @@ module.exports = {
               await i.followUp({
                 content:
                   '🥀 Chồng yêu đang đói bụng và tủi thân nên dỗi không chịu làm việc rồi! Em mau cho anh ăn đi nhé.',
-                ephemeral: true,
+                ...EPHEMERAL_OPT,
               });
               return;
             }
@@ -182,7 +218,8 @@ module.exports = {
             const newHunger = Math.max(0, petData.hunger - 20);
             const newHappiness = Math.max(0, petData.happiness - 10);
 
-            const { error: petUpdErr } = await supabase
+            // Khóa lạc quan theo last_harvest cũ để chống nhận quà trùng 2 lần
+            let harvestQuery = supabase
               .from('user_pets')
               .update({
                 last_harvest: now,
@@ -192,8 +229,19 @@ module.exports = {
               .eq('id', currentPetId)
               .eq('user_id', userId);
 
-            if (petUpdErr) {
-              await i.followUp({ content: 'Có lỗi khi nhận quà, em thử lại nhé.', ephemeral: true });
+            if (petData.last_harvest === null || petData.last_harvest === undefined) {
+              harvestQuery = harvestQuery.is('last_harvest', null);
+            } else {
+              harvestQuery = harvestQuery.eq('last_harvest', petData.last_harvest);
+            }
+
+            const { data: updatedPet, error: petUpdErr } = await harvestQuery.select('id').maybeSingle();
+
+            if (petUpdErr || !updatedPet) {
+              await i.followUp({
+                content: '⏳ Quà vừa được nhận hoặc có lỗi kết nối, em kiểm tra lại nhé!',
+                ...EPHEMERAL_OPT,
+              });
               return;
             }
 
@@ -201,27 +249,41 @@ module.exports = {
               p_user_id: userId,
               p_amount: 20000,
             });
+
             if (rpcErr) {
-              const { data: econ } = await supabase.from('economy').select('*').eq('user_id', userId).single();
-              if (econ) {
-                econ.dau = Number(econ.dau) + 20000;
-                await supabase.from('economy').upsert(econ);
-              }
+              console.error('[care] Lỗi update_dau khi harvest:', rpcErr);
+              // Hoàn lại trạng thái pet nếu cộng Dâu thất bại
+              await supabase
+                .from('user_pets')
+                .update({
+                  last_harvest: petData.last_harvest,
+                  hunger: petData.hunger,
+                  happiness: petData.happiness,
+                })
+                .eq('id', currentPetId)
+                .eq('user_id', userId);
+
+              await i.followUp({
+                content: '🌫️ Có lỗi khi cộng Dâu vào túi gấm, em bấm nhận lại nhé!',
+                ...EPHEMERAL_OPT,
+              });
+              return;
             }
 
-            await safeEditReply(i, await getDashboardPayload(currentPetId), msg);
+            const payload = await getDashboardPayload(currentPetId);
+            if (payload) await safeEditReply(i, payload, msg);
             await i.followUp({
               content: `<:win:1582217645334466724> Em đã nhận được **20.000** <:strawberry:1577198966016049264> từ anh chồng **${petData.pets.name}**! *(Độ no và tâm trạng của anh yêu giảm đi đôi chút)*`,
-              ephemeral: true,
+              ...EPHEMERAL_OPT,
             });
             return;
           }
 
           if (action === 'btnQuest') {
-            if (!petData.daily_quest || now - Number(petData.last_quest_reset) > 24 * 60 * 60 * 1000) {
+            if (!petData.daily_quest || now - Number(petData.last_quest_reset || 0) > 24 * 60 * 60 * 1000) {
               const randomQuest = QUEST_LIST[Math.floor(Math.random() * QUEST_LIST.length)];
 
-              await supabase
+              const { error: questErr } = await supabase
                 .from('user_pets')
                 .update({
                   daily_quest: randomQuest.cmd,
@@ -231,9 +293,15 @@ module.exports = {
                 .eq('id', currentPetId)
                 .eq('user_id', userId);
 
+              if (questErr) {
+                console.error('[care] Lỗi tạo daily_quest:', questErr);
+                await i.followUp({ content: '🌫️ Không thể nhận tâm nguyện lúc này, em thử lại nhé!', ...EPHEMERAL_OPT });
+                return;
+              }
+
               await i.followUp({
                 content: `📜 **Tâm nguyện đêm nay:**\nAnh yêu **${petData.pets.name}** muốn ${randomQuest.desc}!\n*(Em hãy ra ngoài kênh chat gõ lệnh \`${randomQuest.cmd}\` để chiều lòng chồng nhé — hoàn thành nhận **+30 điểm cảm tình**)*`,
-                ephemeral: true,
+                ...EPHEMERAL_OPT,
               });
               return;
             }
@@ -242,14 +310,14 @@ module.exports = {
               const q = QUEST_LIST.find((item) => item.cmd === petData.daily_quest);
               await i.followUp({
                 content: `📜 **Tâm nguyện chưa hoàn thành:**\nAnh chồng **${petData.pets.name}** vẫn đang đợi ${q ? q.desc : 'em hoàn thành tâm nguyện'}!\n*(Em hãy gõ lệnh \`${petData.daily_quest}\` ở bên ngoài kênh chat để nhận thưởng từ anh nhé)*`,
-                ephemeral: true,
+                ...EPHEMERAL_OPT,
               });
               return;
             }
 
             await i.followUp({
               content: '<:win:1582217645334466724> Em đã chiều lòng anh yêu xong hôm nay rồi! Hẹn em vào đêm mai nhé.',
-              ephemeral: true,
+              ...EPHEMERAL_OPT,
             });
             return;
           }
@@ -262,7 +330,7 @@ module.exports = {
               await i.followUp({
                 content:
                   '<:trang:1582217096413319228> Chồng yêu đã no căng bụng (**3/3 bữa** hôm nay) rồi! Em hẹn anh bữa ngon vào ngày mai nhé.',
-                ephemeral: true,
+                ...EPHEMERAL_OPT,
               });
               return;
             }
@@ -308,14 +376,14 @@ module.exports = {
           const food = FOOD_MENU.find((f) => f.id === foodId);
           if (!food) return;
 
-          const { data: petData } = await supabase
+          const { data: petData, error: petFetchErr } = await supabase
             .from('user_pets')
             .select('*, pets(*)')
             .eq('id', currentPetId)
             .eq('user_id', userId)
-            .single();
+            .maybeSingle();
 
-          if (!petData) return;
+          if (petFetchErr || !petData || !petData.pets) return;
 
           const isSameDay = checkIsSameDayVN(now, petData.last_fed || 0);
           const currentFeedCount = isSameDay ? petData.feed_count || 0 : 0;
@@ -324,7 +392,7 @@ module.exports = {
             await i.followUp({
               content:
                 '<:trang:1582217096413319228> Chồng yêu đã no căng bụng (**3/3 bữa** hôm nay) rồi! Em hẹn anh bữa ngon vào ngày mai nhé.',
-              ephemeral: true,
+              ...EPHEMERAL_OPT,
             });
             return;
           }
@@ -336,13 +404,17 @@ module.exports = {
           if (spendErr || !paidFood) {
             await i.followUp({
               content: '🥀 Túi gấm của em không đủ <:strawberry:1577198966016049264> để mua món này cho anh rồi!',
-              ephemeral: true,
+              ...EPHEMERAL_OPT,
             });
             return;
           }
 
-          const likes = petData.pets.likes ? petData.pets.likes.split(',') : [];
-          const hates = petData.pets.hates ? petData.pets.hates.split(',') : [];
+          const likes = petData.pets.likes
+            ? String(petData.pets.likes).split(',').map((s) => s.trim())
+            : [];
+          const hates = petData.pets.hates
+            ? String(petData.pets.hates).split(',').map((s) => s.trim())
+            : [];
 
           let msgReply = '';
           let affectionDelta = 10;
@@ -351,20 +423,34 @@ module.exports = {
             petData.hunger = Math.min(100, petData.hunger + 30);
             petData.happiness = Math.min(100, petData.happiness + 20);
             affectionDelta = 25;
-            await supabase.rpc('update_dau', { p_user_id: userId, p_amount: 5000 });
+            const { error: bonusErr } = await supabase.rpc('update_dau', {
+              p_user_id: userId,
+              p_amount: 5000,
+            });
+            if (bonusErr) console.error('[care] Lỗi cộng thưởng món thích:', bonusErr);
             msgReply = `🥰 **Ngọt ngào quá!** Anh chồng **${petData.pets.name}** CỰC KỲ THÍCH món ${food.emoji} ${food.name} em chọn.\n• Thưởng nóng **5.000** <:strawberry:1577198966016049264> & **+25 điểm cảm tình**!`;
           } else if (hates.includes(foodId)) {
             petData.hunger = Math.min(100, petData.hunger + 10);
             petData.happiness = Math.max(0, petData.happiness - 30);
             affectionDelta = -15;
 
-            const { data: econ } = await supabase.from('economy').select('dau').eq('user_id', userId).single();
+            const { data: econ } = await supabase
+              .from('economy')
+              .select('dau')
+              .eq('user_id', userId)
+              .maybeSingle();
+
             const penalty = Math.min(5000, Math.max(0, Number(econ?.dau || 0)));
+            let actualPenalty = 0;
             if (penalty > 0) {
-              await supabase.rpc('try_spend_dau', { p_user_id: userId, p_cost: penalty });
+              const { data: paidPenalty, error: penErr } = await supabase.rpc('try_spend_dau', {
+                p_user_id: userId,
+                p_cost: penalty,
+              });
+              if (!penErr && paidPenalty) actualPenalty = penalty;
             }
 
-            msgReply = `🥀 **Ôi không!** Chồng yêu **${petData.pets.name}** RẤT GHÉT món ${food.emoji} ${food.name} nên đã đẩy ra ngay.\n• Tốn **${penalty.toLocaleString('en-US')}** <:strawberry:1577198966016049264> dỗ anh & **-15 điểm cảm tình**!`;
+            msgReply = `🥀 **Ôi không!** Chồng yêu **${petData.pets.name}** RẤT GHÉT món ${food.emoji} ${food.name} nên đã đẩy ra ngay.\n• Tốn **${actualPenalty.toLocaleString('en-US')}** <:strawberry:1577198966016049264> dỗ anh & **-15 điểm cảm tình**!`;
           } else {
             petData.hunger = Math.min(100, petData.hunger + 20);
             petData.happiness = Math.min(100, petData.happiness + 5);
@@ -372,7 +458,7 @@ module.exports = {
             msgReply = `😋 Anh yêu **${petData.pets.name}** đã ăn hết món ${food.emoji} ${food.name} em mang tới (**+10 điểm cảm tình**).`;
           }
 
-          await supabase
+          const { error: feedUpdErr } = await supabase
             .from('user_pets')
             .update({
               hunger: petData.hunger,
@@ -383,24 +469,27 @@ module.exports = {
             .eq('id', currentPetId)
             .eq('user_id', userId);
 
+          if (feedUpdErr) console.error('[care] Lỗi cập nhật sau khi cho ăn:', feedUpdErr);
+
           const affResult = await updatePetAffection(
             supabase,
             currentPetId,
             petData.affection || 0,
             affectionDelta
           );
-          if (affResult.leveledUp) {
+          if (affResult?.leveledUp) {
             msgReply += `\n🎊 **Thăng cấp cảm tình!** Quan hệ với **${petData.pets.name}** đã tiến lên **Cấp ${affResult.newLevel.level} • ${affResult.newLevel.emoji} ${affResult.newLevel.title}**!`;
           }
 
-          await safeEditReply(i, await getDashboardPayload(currentPetId), msg);
-          await i.followUp({ content: msgReply, ephemeral: true });
+          const payload = await getDashboardPayload(currentPetId);
+          if (payload) await safeEditReply(i, payload, msg);
+          await i.followUp({ content: msgReply, ...EPHEMERAL_OPT });
         }
       } catch (err) {
         if (err?.code === 50027 || err?.code === 10062) return;
         console.error('[care] interaction error:', err);
         await i
-          .followUp({ content: 'Có lỗi nhỏ xảy ra, em bấm lại nhé.', ephemeral: true })
+          .followUp({ content: 'Có lỗi nhỏ xảy ra, em bấm lại nhé.', ...EPHEMERAL_OPT })
           .catch(() => {});
       } finally {
         busyUsers.delete(userId);
@@ -413,24 +502,32 @@ module.exports = {
 
     async function getDashboardPayload(petId) {
       const currentTime = Date.now();
-      const { data: p } = await supabase
+      const { data: p, error: dashErr } = await supabase
         .from('user_pets')
         .select('*, pets(*)')
         .eq('id', petId)
-        .single();
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (dashErr || !p || !p.pets) return null;
+
+      const safeHunger = Math.max(0, Math.min(100, Number(p.hunger || 0)));
+      const safeHappiness = Math.max(0, Math.min(100, Number(p.happiness || 0)));
+      const hFilled = Math.floor(safeHunger / 10);
+      const hapFilled = Math.floor(safeHappiness / 10);
 
       const hBar =
-        '<:pet_status_1:1582081733430345748>'.repeat(Math.floor(p.hunger / 10)) +
-        '<:pet_status_3:1582082387167289444>'.repeat(10 - Math.floor(p.hunger / 10));
+        '<:pet_status_1:1582081733430345748>'.repeat(hFilled) +
+        '<:pet_status_3:1582082387167289444>'.repeat(10 - hFilled);
       const hapBar =
-        '<:pet_status_2:1582081216721719308>'.repeat(Math.floor(p.happiness / 10)) +
-        '<:pet_status_3:1582082387167289444>'.repeat(10 - Math.floor(p.happiness / 10));
+        '<:pet_status_2:1582081216721719308>'.repeat(hapFilled) +
+        '<:pet_status_3:1582082387167289444>'.repeat(10 - hapFilled);
       const aff = getAffectionInfo(p.affection || 0);
 
       let harvestStatus = '⏳ Anh yêu đang chuẩn bị quà...';
-      if (currentTime - Number(p.last_harvest) >= TWELVE_HOURS || Number(p.last_harvest) === 0) {
+      if (currentTime - Number(p.last_harvest || 0) >= TWELVE_HOURS || Number(p.last_harvest || 0) === 0) {
         harvestStatus =
-          p.hunger < 50 || p.happiness < 50
+          safeHunger < 50 || safeHappiness < 50
             ? '🥀 Đang dỗi (Đói bụng / Tủi thân)'
             : '<:win:1582217645334466724> Đã sẵn sàng tặng quà cho em!';
       }
@@ -439,7 +536,8 @@ module.exports = {
       const displayFeedCount = isSameDay ? p.feed_count || 0 : 0;
       const feedStatusText = displayFeedCount >= 3 ? 'Đã no căng (3/3 bữa)' : `Đã dùng ${displayFeedCount}/3 bữa`;
 
-      const isNewQuestAvailable = !p.daily_quest || currentTime - Number(p.last_quest_reset) > 24 * 60 * 60 * 1000;
+      const isNewQuestAvailable =
+        !p.daily_quest || currentTime - Number(p.last_quest_reset || 0) > 24 * 60 * 60 * 1000;
       const showQuestDone = p.quest_status && !isNewQuestAvailable;
 
       const embed = new EmbedBuilder()
@@ -447,8 +545,8 @@ module.exports = {
         .setTitle(`<:trang:1582217096413319228> Góc Riêng Của Anh Chồng: ${p.pets.name}`)
         .setDescription(
           `**Trạng thái của chồng yêu:**\n` +
-            `🍽️ Độ no: ${hBar} **${p.hunger}%**\n` +
-            `💖 Tâm trạng: ${hapBar} **${p.happiness}%**\n` +
+            `🍽️ Độ no: ${hBar} **${safeHunger}%**\n` +
+            `💖 Tâm trạng: ${hapBar} **${safeHappiness}%**\n` +
             `${aff.emoji} Cảm tình (**Cấp ${aff.level} • ${aff.title}**):\n` +
             `${aff.bar} **${aff.percent}%** *(${aff.progressText})*\n` +
             `<:che_tac:1582214650253021235> Bữa ăn hôm nay: **${feedStatusText}**\n\n` +
@@ -462,12 +560,17 @@ module.exports = {
       if (p.custom_avatar_url) {
         embed.setImage(p.custom_avatar_url);
       } else if (hasEquippedOutfit(p.equipped_layers)) {
-        const manifest = await getRemoteManifest(false);
-        const bodyKey = resolveBodyKey(p.pets?.name, manifest?.body || []);
-        const layers = normalizeLayers(p.equipped_layers, bodyKey);
-        const buf = await renderEquippedBuffer(layers);
-        files.push(new AttachmentBuilder(buf, { name: 'pet_equipped.png' }));
-        embed.setImage('attachment://pet_equipped.png');
+        try {
+          const manifest = await getRemoteManifest(false);
+          const bodyKey = resolveBodyKey(p.pets?.name, manifest?.body || []);
+          const layers = normalizeLayers(p.equipped_layers, bodyKey);
+          const buf = await renderEquippedBuffer(layers);
+          files.push(new AttachmentBuilder(buf, { name: 'pet_equipped.png' }));
+          embed.setImage('attachment://pet_equipped.png');
+        } catch (renderErr) {
+          console.error('[care] Lỗi render trang phục:', renderErr);
+          if (p.pets?.image_url) embed.setImage(p.pets.image_url);
+        }
       } else if (p.pets?.image_url) {
         embed.setImage(p.pets.image_url);
       }
